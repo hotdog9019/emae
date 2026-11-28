@@ -78,8 +78,7 @@ export function Header({ scrolled, page, setPage, setModal, setCartOpen, cartCou
         aria-label={t('aria_home')}
         title={t('nav_home')}
       >
-        <div className="brand-name">ВАШЕ НАЗВАНИЕ</div>
-        <div className="brand-sub">{t('brand_sub')}</div>
+        <img className="brand-logo" src="/logo.png" alt="Логотип" />
       </button>
       <nav className="nav" aria-label={t('aria_nav')}>
         {navItems.map((item) => (

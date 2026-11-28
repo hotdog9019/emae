@@ -78,9 +78,8 @@ button{-webkit-tap-highlight-color:transparent;}
 /* HEADER */
 .hdr{position:sticky;top:0;z-index:300;height:var(--hdr-h);padding:0 48px;display:flex;align-items:center;justify-content:space-between;background:rgba(8,8,7,0.82);backdrop-filter:blur(24px) saturate(160%);border-bottom:1px solid var(--border);transition:height .4s var(--ease),background .4s;}
 .hdr.compact{height:58px;background:rgba(8,8,7,0.96);}
-.brand{display:flex;flex-direction:column;gap:2px;user-select:none;background:none;border:none;padding:0;text-align:left;color:inherit;cursor:pointer;}
-.brand-name{font-family:var(--ff-d);font-size:26px;font-weight:600;letter-spacing:4px;text-transform:uppercase;line-height:1;color:var(--text);}
-.brand-sub{font-size:8px;letter-spacing:5px;text-transform:uppercase;color:var(--gold);font-weight:400;}
+.brand{display:flex;align-items:center;user-select:none;background:none;border:none;padding:0;text-align:left;color:inherit;cursor:pointer;}
+.brand-logo{display:block;width:auto;height:54px;max-width:150px;object-fit:contain;object-position:left center;}
 .nav{display:flex;align-items:center;gap:4px;}
 .nav-btn{position:relative;padding:8px 16px;font-family:var(--ff-b);font-size:13px;letter-spacing:1.2px;text-transform:uppercase;color:var(--muted);font-weight:400;background:none;border:none;cursor:pointer;transition:color .3s;}
 .nav-btn::after{content:'';position:absolute;bottom:5px;left:18px;right:18px;height:1px;background:var(--gold);transform:scaleX(0);transform-origin:center;transition:transform .35s var(--ease);}
@@ -390,7 +389,7 @@ button{-webkit-tap-highlight-color:transparent;}
   .hdr{padding:0 14px;}
   .hdr-right{gap:6px;}
   .ico-btn{width:36px;height:36px;font-size:13px;}
-  .brand-name{font-size:22px;letter-spacing:3px;}
+  .brand-logo{height:46px;max-width:128px;}
   /* Mobile: hero uses natural height, not full viewport */
   .hero{height:clamp(460px,72svh,680px);min-height:0;}
   .slide-body{left:16px;right:16px;bottom:80px;padding:16px 18px;}
@@ -456,8 +455,7 @@ button{-webkit-tap-highlight-color:transparent;}
   .hdr{padding:0 10px;}
   .hdr-right{gap:4px;}
   .ico-btn{width:32px;height:32px;font-size:12px;}
-  .brand-name{font-size:20px;letter-spacing:2px;}
-  .brand-sub{letter-spacing:3px;}
+  .brand-logo{height:40px;max-width:112px;}
 }
 
 /* A11y: reduce motion */
