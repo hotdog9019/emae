@@ -2,6 +2,7 @@ import React, { useState, useRef, useEffect } from 'react';
 import { Icons } from '../icons/Icons';
 import { useAuth } from '../../hooks/useAuth';
 import { useI18n } from '../../hooks/useI18n';
+import logoUrl from './logo.png';
 
 export function Header({ scrolled, page, setPage, setModal, setCartOpen, cartCount, onOpenProfile }) {
   const { user, logout } = useAuth();
@@ -78,7 +79,7 @@ export function Header({ scrolled, page, setPage, setModal, setCartOpen, cartCou
         aria-label={t('aria_home')}
         title={t('nav_home')}
       >
-        <img className="brand-logo" src="/logo.png" alt="Логотип" />
+        <img className="brand-logo" src={logoUrl} alt="Логотип" />
       </button>
       <nav className="nav" aria-label={t('aria_nav')}>
         {navItems.map((item) => (
