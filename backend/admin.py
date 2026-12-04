@@ -4,6 +4,7 @@ from sqlalchemy.orm import Session
 from database import get_db
 from models import Reservation, User, Role, Table
 from schemas import ReservationResponse, ReservationUpdate, UserResponse, UserUpdate
+from reservations import refresh_waitlist_offers
 
 router = APIRouter(prefix="/api/admin", tags=["admin"])
 
@@ -147,6 +148,13 @@ def update_reservation_admin(
     db.add(db_reservation)
     db.commit()
     db.refresh(db_reservation)
+    if "is_cancelled" in update_data:
+        refresh_waitlist_offers(
+            db,
+            db_reservation.restaurant_id,
+            db_reservation.date,
+            db_reservation.time,
+        )
     
     return db_reservation
 
@@ -170,8 +178,14 @@ def delete_reservation_admin(
             detail="Заказ не найден"
         )
     
+    restaurant_id, reservation_date, reservation_time = (
+        db_reservation.restaurant_id,
+        db_reservation.date,
+        db_reservation.time,
+    )
     db.delete(db_reservation)
     db.commit()
+    refresh_waitlist_offers(db, restaurant_id, reservation_date, reservation_time)
     
     return None
 
@@ -193,10 +207,16 @@ def delete_user_reservations_admin(
             detail="Пользователь не найден"
         )
     
-    deleted = db.query(Reservation).filter(
-        Reservation.user_id == user_id
-    ).delete()
+    schedules = (
+        db.query(Reservation.restaurant_id, Reservation.date, Reservation.time)
+        .filter(Reservation.user_id == user_id)
+        .distinct()
+        .all()
+    )
+    deleted = db.query(Reservation).filter(Reservation.user_id == user_id).delete()
     db.commit()
+    for restaurant_id, reservation_date, reservation_time in schedules:
+        refresh_waitlist_offers(db, restaurant_id, reservation_date, reservation_time)
     
     return None
 
@@ -221,6 +241,7 @@ def update_table_admin(
     db.add(tbl)
     db.commit()
     db.refresh(tbl)
+    refresh_waitlist_offers(db, restaurant_id=tbl.restaurant_id)
 
     return {
         "id": tbl.id,
@@ -399,8 +420,10 @@ def delete_table_admin(
             detail="Нельзя удалить столик: он используется в бронях"
         )
 
+    restaurant_id = tbl.restaurant_id
     db.delete(tbl)
     db.commit()
+    refresh_waitlist_offers(db, restaurant_id=restaurant_id)
     return {"ok": True, "id": int(table_id)}
 
 
@@ -426,6 +449,7 @@ def delete_restaurant_tables_admin(
 
     deleted = db.query(Table).filter(Table.restaurant_id == restaurant_id).delete(synchronize_session=False)
     db.commit()
+    refresh_waitlist_offers(db, restaurant_id=restaurant_id)
     return {"ok": True, "deleted": int(deleted or 0)}
 
 
@@ -563,6 +587,9 @@ def clear_reservations(
 ):
     """Удалить все заказы (для разработки, только для админа)."""
     get_current_admin(admin_id, db)
+    schedules = db.query(Reservation.restaurant_id, Reservation.date, Reservation.time).distinct().all()
     deleted = db.query(Reservation).delete()
     db.commit()
+    for restaurant_id, reservation_date, reservation_time in schedules:
+        refresh_waitlist_offers(db, restaurant_id, reservation_date, reservation_time)
     return {"deleted": deleted}

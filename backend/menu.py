@@ -1,9 +1,9 @@
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 from sqlalchemy import desc
 from database import get_db
-from models import MenuItem, User
+from models import MenuItem, Order, User, UserFavorite
 from datetime import datetime
 import json
 
@@ -120,6 +120,96 @@ def list_categories(db: Session = Depends(get_db)):
     rows = db.query(MenuItem.cat).filter(MenuItem.is_active == True).distinct().all()  # noqa: E712
     cats = sorted({r[0] for r in rows if r and r[0]})
     return cats
+
+
+@router.get("/recommendations")
+def get_recommendations(
+    request: Request,
+    budget: int | None = Query(default=None, ge=1, le=100000),
+    cart_ids: str = "",
+    db: Session = Depends(get_db),
+):
+    current_user = getattr(request.state, "user", None)
+    cart_item_ids = set()
+    for raw_id in cart_ids.split(","):
+        try:
+            cart_item_ids.add(int(raw_id))
+        except ValueError:
+            continue
+
+    purchase_counts: dict[int, int] = {}
+    favorite_ids: set[int] = set()
+    if current_user:
+        favorite_ids = {
+            row[0]
+            for row in db.query(UserFavorite.menu_item_id)
+            .filter(UserFavorite.user_id == current_user.id)
+            .all()
+        }
+        orders = db.query(Order).filter(Order.user_id == current_user.id).all()
+        for order in orders:
+            try:
+                order_items = json.loads(order.items_json or "[]")
+            except (TypeError, ValueError):
+                order_items = []
+            if not isinstance(order_items, list):
+                continue
+            for order_item in order_items:
+                if not isinstance(order_item, dict):
+                    continue
+                try:
+                    item_id = int(order_item.get("id"))
+                    quantity = max(1, int(order_item.get("qty", 1)))
+                except (TypeError, ValueError):
+                    continue
+                purchase_counts[item_id] = purchase_counts.get(item_id, 0) + quantity
+
+    source_ids = cart_item_ids | favorite_ids | set(purchase_counts)
+    source_items = db.query(MenuItem).filter(MenuItem.id.in_(source_ids)).all() if source_ids else []
+    category_scores: dict[str, float] = {}
+    source_tags: set[str] = set()
+    for item in source_items:
+        weight = 3 if item.id in cart_item_ids else 2 if item.id in favorite_ids else 1
+        category_scores[item.cat] = category_scores.get(item.cat, 0) + weight
+        source_tags.update(_tags_from_json(item.tags_json))
+
+    items = db.query(MenuItem).filter(MenuItem.is_active.is_(True)).all()
+    popularity: dict[int, int] = {}
+    for order in db.query(Order.items_json).all():
+        try:
+            order_items = json.loads(order[0] or "[]")
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(order_items, list):
+            continue
+        for order_item in order_items:
+            if isinstance(order_item, dict):
+                try:
+                    item_id = int(order_item.get("id"))
+                    popularity[item_id] = popularity.get(item_id, 0) + 1
+                except (TypeError, ValueError):
+                    continue
+
+    ranked = []
+    for item in items:
+        if item.id in cart_item_ids:
+            continue
+        price = max(0, round(item.price * (100 - min(max(item.discount_percent or 0, 0), 90)) / 100))
+        if budget is not None and price > budget:
+            continue
+        tags = _tags_from_json(item.tags_json)
+        score = purchase_counts.get(item.id, 0) * 4
+        if item.id in favorite_ids:
+            score += 6
+        score += category_scores.get(item.cat, 0) * 2
+        score += len(source_tags.intersection(tags))
+        score += popularity.get(item.id, 0) * 0.25
+        if item.badge == "Хит":
+            score += 0.5
+        ranked.append((score, item))
+
+    ranked.sort(key=lambda result: (result[0], result[1].id), reverse=True)
+    return [_payload(item) for _, item in ranked[:6]]
 
 
 @router.post("/items")

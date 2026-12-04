@@ -1,10 +1,11 @@
-export const ORDER_STATUS_FLOW = ['pending', 'confirmed', 'cooking', 'ready', 'delivered'];
+export const ORDER_STATUS_FLOW = ['pending', 'confirmed', 'cooking', 'ready', 'on_the_way', 'delivered'];
 
 export const ORDER_STATUS_LABELS = {
   pending:   'Принято',
   confirmed: 'Подтверждён',
   cooking:   'Готовится',
   ready:     'Готов',
+  on_the_way: 'Курьер в пути',
   delivered: 'Доставлен',
   cancelled: 'Отменён',
 };
@@ -14,6 +15,7 @@ export const ORDER_STATUS_EMOJI = {
   confirmed: '✅',
   cooking:   '👨‍🍳',
   ready:     '🛍',
+  on_the_way: '🚴',
   delivered: '🎉',
   cancelled: '❌',
 };

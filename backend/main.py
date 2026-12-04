@@ -12,6 +12,7 @@ import menu
 import events
 import orders
 import admin_orders
+import loyalty
 import reviews as reviews_module
 import uploads
 import ai
@@ -294,6 +295,23 @@ def migrate_legacy_orders_schema():
         if "restaurant_id" not in cols:
             db.execute(text("ALTER TABLE orders ADD COLUMN restaurant_id INTEGER"))
             changed = True
+        if "status" not in cols:
+            db.execute(text("ALTER TABLE orders ADD COLUMN status VARCHAR"))
+            db.execute(text("UPDATE orders SET status = 'pending' WHERE status IS NULL"))
+            changed = True
+        if "estimated_ready_at" not in cols:
+            db.execute(text("ALTER TABLE orders ADD COLUMN estimated_ready_at DATETIME"))
+            changed = True
+        if "subtotal" not in cols:
+            db.execute(text("ALTER TABLE orders ADD COLUMN subtotal INTEGER NOT NULL DEFAULT 0"))
+            db.execute(text("UPDATE orders SET subtotal = COALESCE(total, 0)"))
+            changed = True
+        if "points_redeemed" not in cols:
+            db.execute(text("ALTER TABLE orders ADD COLUMN points_redeemed INTEGER NOT NULL DEFAULT 0"))
+            changed = True
+        if "points_awarded" not in cols:
+            db.execute(text("ALTER TABLE orders ADD COLUMN points_awarded INTEGER NOT NULL DEFAULT 0"))
+            changed = True
         if changed:
             db.commit()
     finally:
@@ -408,6 +426,7 @@ def _is_public_api_request(method: str, path: str) -> bool:
             "/api/auth/telegram/official/callback",
             "/api/menu/items",
             "/api/menu/cats",
+            "/api/menu/recommendations",
             "/api/restaurants",
             "/api/reviews",
             "/api/events",
@@ -573,6 +592,7 @@ app.include_router(menu.router)
 app.include_router(events.router)
 app.include_router(orders.router)
 app.include_router(admin_orders.router)
+app.include_router(loyalty.router)
 app.include_router(reviews_module.router)
 app.include_router(uploads.router)
 app.include_router(contacts.router)

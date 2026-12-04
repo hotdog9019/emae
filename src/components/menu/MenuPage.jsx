@@ -6,6 +6,7 @@ import { Icons } from '../icons/Icons';
 import { DishModal } from './DishModal';
 import { useI18n } from '../../hooks/useI18n';
 import { useFavorites } from '../../hooks/useFavorites';
+import { useAuth } from '../../hooks/useAuth';
 
 const norm = (v) => String(v || '').trim().toLowerCase();
 const hasTag = (dish, tag) => Array.isArray(dish?.tags) && dish.tags.includes(tag);
@@ -122,6 +123,7 @@ const CAT_KEY = {
 
 export function MenuPage({ onAddToCart, onQty, onRemove, cart = [], toast }) {
   const { t } = useI18n();
+  const { user } = useAuth();
   const { toggle: toggleFav, isFavorite } = useFavorites();
   const [cat, setCat] = useState(ALL_CAT);
   const [filtersOpen, setFiltersOpen] = useState(false);
@@ -134,6 +136,9 @@ export function MenuPage({ onAddToCart, onQty, onRemove, cart = [], toast }) {
   const [added, setAdded] = useState(new Set());
   const [menuItems, setMenuItems] = useState(MENU);
   const [cats, setCats] = useState(() => [ALL_CAT, ...CATS.filter((c) => c && c !== 'Все')]);
+  const [recommendations, setRecommendations] = useState([]);
+  const [recommendationBudget, setRecommendationBudget] = useState('');
+  const cartIds = cart.map((item) => item.id).join(',');
 
   useEffect(() => {
     let cancelled = false;
@@ -154,6 +159,25 @@ export function MenuPage({ onAddToCart, onQty, onRemove, cart = [], toast }) {
       cancelled = true;
     };
   }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    const parsedBudget = Number(recommendationBudget);
+    const budget = parsedBudget >= 1 && parsedBudget <= 100000 ? parsedBudget : null;
+    api.menu.recommendations(budget, cartIds ? cartIds.split(',').map(Number) : [])
+      .then((items) => {
+        if (!cancelled) setRecommendations(Array.isArray(items) ? items : []);
+      })
+      .catch((error) => {
+        if (!cancelled) {
+          setRecommendations([]);
+          toast?.err?.(error.message || t('menu_recommendations_error'));
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [cartIds, recommendationBudget, t, toast]);
 
   const filteredByCat = useMemo(() => (cat === ALL_CAT ? menuItems : menuItems.filter((d) => d.cat === cat)), [cat, menuItems]);
 
@@ -279,6 +303,44 @@ export function MenuPage({ onAddToCart, onQty, onRemove, cart = [], toast }) {
       <div className="page">
       <div className="page-title">{t('menu_title_pre')} <em>{t('menu_title_em')}</em></div>
       <div className="page-sub">{t('menu_sub')}</div>
+      {(recommendations.length > 0 || recommendationBudget) && (
+        <section className="recommendations-panel" aria-label={t('menu_for_you')}>
+          <div className="recommendations-head">
+            <div>
+              <div className="recommendations-title"><Icons.Sparkles /> {t('menu_for_you')}</div>
+              <div className="recommendations-sub">{user ? t('menu_recommendations_personal') : t('menu_recommendations_guest')}</div>
+            </div>
+            <label className="recommendations-budget">
+              <span>{t('menu_recommendations_budget')}</span>
+              <input
+                className="fi"
+                type="number"
+                min="1"
+                max="100000"
+                value={recommendationBudget}
+                onChange={(event) => setRecommendationBudget(event.target.value)}
+                placeholder={t('menu_recommendations_any_budget')}
+              />
+            </label>
+          </div>
+          {recommendations.length === 0 ? (
+            <div className="recommendations-sub">{t('menu_recommendations_empty')}</div>
+          ) : <div className="recommendations-list">
+            {recommendations.slice(0, 4).map((dish) => (
+              <article className="recommendation-card" key={dish.id}>
+                <img src={dish.img} alt="" loading="lazy" />
+                <div className="recommendation-info">
+                  <strong>{dish.name}</strong>
+                  <span>{dish.price} ₽</span>
+                </div>
+                <button type="button" className="btn btn-ghost" onClick={() => handleAdd(dish)}>
+                  <Icons.Plus /> {t('to_cart')}
+                </button>
+              </article>
+            ))}
+          </div>}
+        </section>
+      )}
       <div className="cat-tabs">
         {cats.map(c => <button key={c} className={`cat-tab${cat===c?" on":""}`} onClick={() => setCat(c)}>{catLabel(c)}</button>)}
         <button className={`cat-tab filter-btn${filtersOpen?" on":""}`} onClick={() => setFiltersOpen(s => !s)}>

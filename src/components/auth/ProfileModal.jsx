@@ -7,13 +7,11 @@ import { Icons } from '../icons/Icons';
 import { ProModal } from './ProModal';
 import { AdminModal } from '../admin/AdminModal';
 import { MENU } from '../../data/constants';
-import { readJsonStorageWithLegacy } from '../../utils/brand';
 import {
   ORDER_STATUS_LABELS,
   ORDER_STATUS_EMOJI,
   ORDER_STATUS_CLS,
   ORDER_STATUS_FLOW,
-  getAllOrderStatuses,
 } from '../../utils/orderStatus';
 
 export function ProfileModal({ onClose, toast, onRepeatOrder }) {
@@ -26,6 +24,10 @@ export function ProfileModal({ onClose, toast, onRepeatOrder }) {
   const [profile, setProfile] = useState(null);
   const userRef = useRef(user);
   const toastRef = useRef(toast);
+  const orderLoadErrorShown = useRef(false);
+  const waitlistLoadErrorShown = useRef(false);
+  const loyaltyLoadErrorShown = useRef(false);
+  const waitlistEntriesRef = useRef([]);
   const [vkClientId, setVkClientId] = useState('');
   const [proOpen, setProOpen] = useState(false);
   const [adminOpen, setAdminOpen] = useState(false);
@@ -34,8 +36,12 @@ export function ProfileModal({ onClose, toast, onRepeatOrder }) {
   const [reservations, setReservations] = useState([]);
   const [reservationsLoading, setReservationsLoading] = useState(false);
   const [reservationCancelId, setReservationCancelId] = useState(null);
+  const [waitlistEntries, setWaitlistEntries] = useState([]);
+  const [waitlistLoading, setWaitlistLoading] = useState(false);
+  const [waitlistActionId, setWaitlistActionId] = useState(null);
   const [orders, setOrders] = useState([]);
-  const [orderStatuses, setOrderStatuses] = useState({});
+  const [loyaltyAccount, setLoyaltyAccount] = useState(null);
+  const [loyaltyLoading, setLoyaltyLoading] = useState(false);
   const [historyTab, setHistoryTab] = useState('reservations');
   const [form, setForm] = useState({
     name: '',
@@ -47,14 +53,6 @@ export function ProfileModal({ onClose, toast, onRepeatOrder }) {
 
   useEffect(() => { userRef.current = user; }, [user]);
   useEffect(() => { toastRef.current = toast; }, [toast]);
-
-  // Load order statuses (and refresh on storage events)
-  const loadStatuses = () => setOrderStatuses(getAllOrderStatuses());
-  useEffect(() => {
-    loadStatuses();
-    window.addEventListener('storage', loadStatuses);
-    return () => window.removeEventListener('storage', loadStatuses);
-  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -138,13 +136,98 @@ export function ProfileModal({ onClose, toast, onRepeatOrder }) {
   }, [user?.id]);
 
   useEffect(() => {
-    try {
-      const parsed = readJsonStorageWithLegacy('order_history', [], Array.isArray);
-      setOrders(Array.isArray(parsed) ? parsed : []);
-    } catch {
-      setOrders([]);
-    }
-  }, []);
+    if (!user?.id) return;
+    let cancelled = false;
+    const loadOrders = async () => {
+      try {
+        const remoteOrders = await api.orders.mine();
+        if (cancelled) return;
+        const normalized = (Array.isArray(remoteOrders) ? remoteOrders : []).map((order) => ({
+          ...order,
+          date: order.created_at || order.date,
+          fulfillmentTime: order.fulfillment_time || order.fulfillmentTime,
+          restaurantId: order.restaurant_id || order.restaurantId,
+        }));
+        setOrders(normalized);
+        orderLoadErrorShown.current = false;
+      } catch (error) {
+        if (!cancelled && !orderLoadErrorShown.current) {
+          toastRef.current?.err?.(error.message || t('profile_orders_load_failed'));
+          orderLoadErrorShown.current = true;
+        }
+      }
+    };
+    loadOrders();
+    const intervalId = window.setInterval(loadOrders, 10000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(intervalId);
+    };
+  }, [user?.id, t]);
+
+  useEffect(() => {
+    if (!user?.id) return;
+    let cancelled = false;
+    const loadLoyaltyAccount = async () => {
+      try {
+        const account = await api.loyalty.account();
+        if (!cancelled) {
+          setLoyaltyAccount(account);
+          loyaltyLoadErrorShown.current = false;
+        }
+      } catch (error) {
+        if (!cancelled && !loyaltyLoadErrorShown.current) {
+          toastRef.current?.err?.(error.message || t('loyalty_account_error'));
+          loyaltyLoadErrorShown.current = true;
+        }
+      } finally {
+        if (!cancelled) setLoyaltyLoading(false);
+      }
+    };
+    setLoyaltyLoading(true);
+    loadLoyaltyAccount();
+    const intervalId = window.setInterval(loadLoyaltyAccount, 10000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(intervalId);
+    };
+  }, [user?.id, t]);
+
+  useEffect(() => {
+    if (!user?.id) return;
+    let cancelled = false;
+    const loadWaitlist = async () => {
+      try {
+        const list = await api.reservations.myWaitlist();
+        if (!cancelled) {
+          const nextEntries = Array.isArray(list) ? list : [];
+          const previousAvailable = new Set(
+            waitlistEntriesRef.current.filter((entry) => entry.status === 'available').map((entry) => entry.id),
+          );
+          if (nextEntries.some((entry) => entry.status === 'available' && !previousAvailable.has(entry.id))) {
+            toastRef.current?.ok?.(t('profile_waitlist_notification'));
+          }
+          waitlistEntriesRef.current = nextEntries;
+          setWaitlistEntries(nextEntries);
+          waitlistLoadErrorShown.current = false;
+        }
+      } catch (error) {
+        if (!cancelled && !waitlistLoadErrorShown.current) {
+          toastRef.current?.err?.(error.message || t('profile_waitlist_load_failed'));
+          waitlistLoadErrorShown.current = true;
+        }
+      } finally {
+        if (!cancelled) setWaitlistLoading(false);
+      }
+    };
+    setWaitlistLoading(true);
+    loadWaitlist();
+    const intervalId = window.setInterval(loadWaitlist, 10000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(intervalId);
+    };
+  }, [user?.id, t]);
 
   const update = (key, value) => setForm(prev => ({ ...prev, [key]: value }));
 
@@ -158,6 +241,43 @@ export function ProfileModal({ onClose, toast, onRepeatOrder }) {
       toast.err(error.message || t('profile_cancel_reservation_error'));
     } finally {
       setReservationCancelId(null);
+    }
+  };
+
+  const cancelWaitlistEntry = async (entryId) => {
+    setWaitlistActionId(entryId);
+    try {
+      await api.reservations.cancelWaitlist(entryId);
+      setWaitlistEntries((current) => {
+        const next = current.filter((entry) => entry.id !== entryId);
+        waitlistEntriesRef.current = next;
+        return next;
+      });
+      toast.ok(t('profile_waitlist_cancelled'));
+    } catch (error) {
+      toast.err(error.message || t('profile_waitlist_action_failed'));
+    } finally {
+      setWaitlistActionId(null);
+    }
+  };
+
+  const bookWaitlistEntry = async (entryId) => {
+    setWaitlistActionId(entryId);
+    try {
+      await api.reservations.bookWaitlistOffer(entryId);
+      const [nextWaitlist, nextReservations] = await Promise.all([
+        api.reservations.myWaitlist(),
+        api.reservations.getUserReservations(user.id),
+      ]);
+      setWaitlistEntries(Array.isArray(nextWaitlist) ? nextWaitlist : []);
+      waitlistEntriesRef.current = Array.isArray(nextWaitlist) ? nextWaitlist : [];
+      setReservations(Array.isArray(nextReservations) ? nextReservations : []);
+      setHistoryTab('reservations');
+      toast.ok(t('profile_waitlist_booked'));
+    } catch (error) {
+      toast.err(error.message || t('profile_waitlist_action_failed'));
+    } finally {
+      setWaitlistActionId(null);
     }
   };
 
@@ -334,8 +454,14 @@ export function ProfileModal({ onClose, toast, onRepeatOrder }) {
                     <button type="button" className={`history-tab${historyTab === 'reservations' ? ' on' : ''}`} onClick={() => setHistoryTab('reservations')}>
                       <Icons.Cal /> {t('profile_my_reservations')}
                     </button>
+                    <button type="button" className={`history-tab${historyTab === 'waitlist' ? ' on' : ''}`} onClick={() => setHistoryTab('waitlist')}>
+                      {t('profile_waitlist')} {waitlistEntries.some((entry) => entry.status === 'available') && <span className="filter-count">!</span>}
+                    </button>
                     <button type="button" className={`history-tab${historyTab === 'orders' ? ' on' : ''}`} onClick={() => setHistoryTab('orders')}>
                       <Icons.Menu /> {t('profile_my_orders')}
+                    </button>
+                    <button type="button" className={`history-tab${historyTab === 'loyalty' ? ' on' : ''}`} onClick={() => setHistoryTab('loyalty')}>
+                      ✦ {t('loyalty_profile_tab')}
                     </button>
                     <button type="button" className={`history-tab${historyTab === 'favorites' ? ' on' : ''}`} onClick={() => setHistoryTab('favorites')}>
                       ♥ Избранное {favDishes.length > 0 && <span style={{ marginLeft: 4, fontSize: 10, background: 'rgba(232,74,95,0.18)', color: '#e84a5f', borderRadius: 999, padding: '1px 6px' }}>{favDishes.length}</span>}
@@ -379,6 +505,55 @@ export function ProfileModal({ onClose, toast, onRepeatOrder }) {
                     )
                   )}
 
+                  {historyTab === 'waitlist' && (
+                    waitlistLoading ? (
+                      <div className="history-empty">{t('loading')}</div>
+                    ) : waitlistEntries.filter((entry) => ['waiting', 'available'].includes(entry.status)).length === 0 ? (
+                      <div className="history-empty">{t('profile_waitlist_empty')}</div>
+                    ) : (
+                      <div className="history-list">
+                        {waitlistEntries.filter((entry) => ['waiting', 'available'].includes(entry.status)).map((entry) => (
+                          <div key={entry.id} className="history-item">
+                            <div className="history-item-top">
+                              <span className="history-item-date">{entry.date} {entry.time}</span>
+                              <span className={`admin-status ${entry.status === 'available' ? 'ok' : 'wait'}`}>
+                                {entry.status === 'available' ? t('profile_waitlist_available') : t('profile_waitlist_waiting')}
+                              </span>
+                            </div>
+                            <div className="history-item-meta">
+                              {entry.restaurant_address} · {t('guests_short', { count: entry.guests })}
+                            </div>
+                            {entry.status === 'available' && (
+                              <div className="history-item-meta" style={{ color: 'var(--gold)', marginTop: 6 }}>
+                                {t('profile_waitlist_offer_hint')}
+                              </div>
+                            )}
+                            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 10 }}>
+                              {entry.status === 'available' && (
+                                <button
+                                  type="button"
+                                  className="btn btn-gold btn-small"
+                                  disabled={waitlistActionId === entry.id}
+                                  onClick={() => bookWaitlistEntry(entry.id)}
+                                >
+                                  {waitlistActionId === entry.id ? t('loading') : t('profile_waitlist_book')}
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                className="btn btn-ghost btn-small"
+                                disabled={waitlistActionId === entry.id}
+                                onClick={() => cancelWaitlistEntry(entry.id)}
+                              >
+                                {t('profile_waitlist_leave')}
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )
+                  )}
+
                   {/* Orders with real-time statuses */}
                   {historyTab === 'orders' && (
                     orders.length === 0 ? (
@@ -386,11 +561,14 @@ export function ProfileModal({ onClose, toast, onRepeatOrder }) {
                     ) : (
                       <div className="history-list">
                         {orders.map(o => {
-                          const status = orderStatuses[String(o.id)] || o.status || 'pending';
-                          const statusLabel = ORDER_STATUS_LABELS[status] || status;
+                        const status = o.status || 'pending';
+                          const statusLabel = t(`order_status_${status}`) || ORDER_STATUS_LABELS[status] || status;
                           const statusCls = ORDER_STATUS_CLS[status] || 'wait';
                           const emoji = ORDER_STATUS_EMOJI[status] || '🕐';
                           const statusIdx = ORDER_STATUS_FLOW.indexOf(status);
+                          const etaMinutes = o.estimated_ready_at
+                            ? Math.max(0, Math.ceil((new Date(o.estimated_ready_at).getTime() - Date.now()) / 60000))
+                            : null;
                           return (
                             <div key={o.id} className="history-item">
                               <div className="history-item-top">
@@ -428,6 +606,11 @@ export function ProfileModal({ onClose, toast, onRepeatOrder }) {
                                 {' · '}
                                 {o.fulfillment === 'pickup' ? t('order_history_fulfillment_pickup') : t('order_history_fulfillment_delivery')}
                               </div>
+                              {etaMinutes !== null && !['delivered', 'cancelled'].includes(status) && (
+                                <div className="history-item-meta" style={{ color: 'var(--gold)', marginTop: 6 }}>
+                                  {t('order_eta_remaining', { minutes: etaMinutes })}
+                                </div>
+                              )}
                               {o.items?.length > 0 && (
                                 <div className="history-item-dishes">
                                   {o.items.map(i => <span key={i.id} className="history-dish-chip">{i.name} ×{i.qty}</span>)}
@@ -447,6 +630,62 @@ export function ProfileModal({ onClose, toast, onRepeatOrder }) {
                           );
                         })}
                       </div>
+                    )
+                  )}
+
+                  {historyTab === 'loyalty' && (
+                    loyaltyLoading && !loyaltyAccount ? (
+                      <div className="history-empty">{t('loading')}</div>
+                    ) : loyaltyAccount ? (
+                      <div className="history-list">
+                        <div className="history-item">
+                          <div className="history-item-top">
+                            <span className="history-item-date">{t('loyalty_profile_balance')}</span>
+                            <span className="history-item-total">{loyaltyAccount.points_balance} {t('loyalty_points')}</span>
+                          </div>
+                          <div className="history-item-meta" style={{ marginTop: 8 }}>
+                            {t('loyalty_profile_tier', {
+                              tier: t(`loyalty_tier_${loyaltyAccount.tier_key}`),
+                              percent: loyaltyAccount.earning_percent,
+                            })}
+                          </div>
+                          <div className="history-item-meta" style={{ marginTop: 5 }}>
+                            {t('loyalty_profile_spend', { amount: loyaltyAccount.lifetime_spend })}
+                          </div>
+                          {loyaltyAccount.next_tier_key && (
+                            <div className="history-item-meta" style={{ color: 'var(--gold)', marginTop: 5 }}>
+                              {t('loyalty_profile_next_tier', {
+                                amount: loyaltyAccount.amount_to_next_tier,
+                                tier: t(`loyalty_tier_${loyaltyAccount.next_tier_key}`),
+                              })}
+                            </div>
+                          )}
+                        </div>
+                        {loyaltyAccount.transactions.length === 0 ? (
+                          <div className="history-empty">{t('loyalty_profile_no_transactions')}</div>
+                        ) : loyaltyAccount.transactions.map((transaction) => (
+                          <div key={transaction.id} className="history-item">
+                            <div className="history-item-top">
+                              <span className="history-item-date">
+                                {new Date(transaction.created_at).toLocaleString()}
+                              </span>
+                              <span className="history-item-total" style={{ color: transaction.points > 0 ? 'var(--gold)' : 'var(--muted-strong)' }}>
+                                {transaction.points > 0 ? '+' : ''}{transaction.points} {t('loyalty_points')}
+                              </span>
+                            </div>
+                            <div className="history-item-meta" style={{ marginTop: 6 }}>
+                              {t(`loyalty_transaction_${transaction.kind}`)}
+                              {transaction.order_id
+                                ? ` · #${transaction.order_id}`
+                                : transaction.blocks_total
+                                  ? ` · ${t('loyalty_game_blocks_count', { count: transaction.blocks_total })}`
+                                  : ''}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <div className="history-empty">{t('loyalty_account_error')}</div>
                     )
                   )}
 

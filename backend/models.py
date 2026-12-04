@@ -172,6 +172,27 @@ class Reservation(Base):
         return []
 
 
+class ReservationWaitlist(Base):
+    __tablename__ = "reservation_waitlist"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    restaurant_id = Column(Integer, ForeignKey("restaurants.id"), nullable=False, index=True)
+    date = Column(String, nullable=False)
+    time = Column(String, nullable=False)
+    guests = Column(Integer, nullable=False)
+    phone = Column(String, nullable=False)
+    email = Column(String, nullable=True)
+    status = Column(String, nullable=False, default="waiting", index=True)
+    offered_table_id = Column(Integer, ForeignKey("tables.id"), nullable=True)
+    notified_at = Column(DateTime(timezone=True), nullable=True)
+    created_at = Column(DateTime(timezone=True), nullable=True, server_default=func.now())
+
+    user = relationship("User")
+    restaurant = relationship("Restaurant")
+    offered_table = relationship("Table")
+
+
 class Order(Base):
     __tablename__ = "orders"
 
@@ -179,12 +200,94 @@ class Order(Base):
     user_id = Column(Integer, ForeignKey("users.id"), nullable=True, index=True)
     items_json = Column(Text, nullable=False)
     total = Column(Integer, nullable=False, default=0)
+    subtotal = Column(Integer, nullable=False, default=0)
+    points_redeemed = Column(Integer, nullable=False, default=0)
+    points_awarded = Column(Integer, nullable=False, default=0)
     fulfillment = Column(String, nullable=True)  # delivery | pickup
     fulfillment_time = Column(String, nullable=True)  # datetime-local string
     restaurant_id = Column(Integer, nullable=True, index=True)
     address = Column(String, nullable=True)
     payment = Column(String, nullable=True)
     comment = Column(Text, nullable=True)
+    status = Column(String, nullable=False, default="pending")
+    estimated_ready_at = Column(DateTime(timezone=True), nullable=True)
+    created_at = Column(DateTime(timezone=True), nullable=True, server_default=func.now())
+
+    user = relationship("User")
+
+
+class LoyaltyTransaction(Base):
+    __tablename__ = "loyalty_transactions"
+    __table_args__ = (
+        UniqueConstraint("order_id", "kind", name="uq_loyalty_order_kind"),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    order_id = Column(Integer, ForeignKey("orders.id"), nullable=False, index=True)
+    points = Column(Integer, nullable=False)
+    kind = Column(String, nullable=False)
+    created_at = Column(DateTime(timezone=True), nullable=True, server_default=func.now())
+
+    user = relationship("User")
+    order = relationship("Order")
+
+
+class TowerGameProgress(Base):
+    __tablename__ = "tower_game_progress"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, unique=True, index=True)
+    total_blocks = Column(Integer, nullable=False, default=0)
+    best_height = Column(Integer, nullable=False, default=0)
+    updated_at = Column(DateTime(timezone=True), nullable=True, server_default=func.now(), onupdate=func.now())
+
+    user = relationship("User")
+
+
+class TowerGameSession(Base):
+    __tablename__ = "tower_game_sessions"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    height = Column(Integer, nullable=False, default=0)
+    top_left = Column(Integer, nullable=False)
+    top_width = Column(Integer, nullable=False)
+    last_drop_at = Column(DateTime(timezone=True), nullable=False)
+    is_over = Column(Boolean, nullable=False, default=False)
+    created_at = Column(DateTime(timezone=True), nullable=True, server_default=func.now())
+
+    user = relationship("User")
+
+
+class TowerGameDrop(Base):
+    __tablename__ = "tower_game_drops"
+    __table_args__ = (
+        UniqueConstraint("session_id", "drop_index", name="uq_tower_game_session_drop"),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    session_id = Column(Integer, ForeignKey("tower_game_sessions.id"), nullable=False, index=True)
+    drop_index = Column(Integer, nullable=False)
+    requested_left = Column(Integer, nullable=False)
+    top_left = Column(Integer, nullable=False)
+    top_width = Column(Integer, nullable=False)
+    height = Column(Integer, nullable=False)
+    accepted = Column(Boolean, nullable=False)
+    points_awarded = Column(Integer, nullable=False, default=0)
+    created_at = Column(DateTime(timezone=True), nullable=True, server_default=func.now())
+
+
+class TowerGameReward(Base):
+    __tablename__ = "tower_game_rewards"
+    __table_args__ = (
+        UniqueConstraint("user_id", "blocks_total", name="uq_tower_game_reward_blocks"),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    blocks_total = Column(Integer, nullable=False)
+    points = Column(Integer, nullable=False, default=1)
     created_at = Column(DateTime(timezone=True), nullable=True, server_default=func.now())
 
     user = relationship("User")

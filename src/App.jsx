@@ -11,6 +11,7 @@ import { ContactsPage } from './components/contacts/ContactsPage';
 import { AboutPage } from './components/about/AboutPage';
 import { ReviewsPage } from './components/reviews/ReviewsPage';
 import { EventsPage } from './components/events/EventsPage';
+import { TowerGame } from './components/game/TowerGame';
 import { CartDrawer } from './components/cart/CartDrawer';
 import { LoginModal } from './components/auth/LoginModal';
 import { RegisterModal } from './components/auth/RegisterModal';
@@ -58,6 +59,7 @@ function pageForPath(pathname) {
   if (p === '/reviews') return 'reviews';
   if (p === '/events') return 'events';
   if (p === '/past-events') return 'past-events';
+  if (p === '/tower') return 'tower';
   return 'home';
 }
 
@@ -68,6 +70,7 @@ function pathForPage(page) {
   if (page === 'reviews') return '/reviews';
   if (page === 'events') return '/events';
   if (page === 'past-events') return '/past-events';
+  if (page === 'tower') return '/tower';
   return '/';
 }
 
@@ -400,6 +403,7 @@ function AppContent() {
       {page === 'reviews' && <ReviewsPage toast={toast} />}
       {page === 'events' && <EventsPage past={false} setPage={navigatePage} />}
       {page === 'past-events' && <EventsPage past={true} setPage={navigatePage} />}
+      {page === 'tower' && <TowerGame toast={toast} onOpenLogin={() => openModal('login')} />}
 
       <div className="site-credit">
         Сайт создан студией <strong>Жужи</strong>. Дизайн, разработка и поддержка цифрового продукта для ресторана.

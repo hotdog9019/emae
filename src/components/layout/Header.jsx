@@ -61,6 +61,7 @@ export function Header({ scrolled, page, setPage, setModal, setCartOpen, cartCou
     { key: 'about', label: t('nav_about'), icon: Icons.Info, onClick: () => setPage('about'), active: page === 'about' },
     { key: 'events', label: t('events_tab_upcoming') || 'События', icon: Icons.Cal, onClick: () => setPage('events'), active: page === 'events' || page === 'past-events' },
     { key: 'reviews', label: t('nav_reviews'), icon: Icons.Star, onClick: () => setPage('reviews'), active: page === 'reviews' },
+    { key: 'tower', label: t('nav_tower'), icon: Icons.Star, onClick: () => setPage('tower'), active: page === 'tower' },
     { key: 'reserve', label: t('nav_reserve'), icon: Icons.Cal, onClick: openReserve, active: false },
     { key: 'contacts', label: t('nav_contacts'), icon: Icons.Map, onClick: () => setPage('contacts'), active: page === 'contacts' },
   ];

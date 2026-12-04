@@ -6,7 +6,7 @@ import { Icons } from '../icons/Icons';
 import { SLIDES, MENU } from '../../data/constants';
 import { makeStorageKey, readJsonStorageWithLegacy } from '../../utils/brand';
 import { DICT, DICT_LANGS, getI18nOverrides, setI18nOverrides } from '../../hooks/useI18n';
-import { ORDER_STATUS_LABELS, ORDER_STATUS_CLS, ORDER_STATUS_FLOW, getAllOrderStatuses, setOrderStatus } from '../../utils/orderStatus';
+import { ORDER_STATUS_LABELS, ORDER_STATUS_CLS, ORDER_STATUS_FLOW } from '../../utils/orderStatus';
 import './admin.css';
 
 const HERO_CONFIG_SUFFIX = 'hero_config';
@@ -143,7 +143,8 @@ export function AdminModal({ onClose, toast }) {
 
   const [adminOrdersLoading, setAdminOrdersLoading] = useState(false);
   const [adminOrders, setAdminOrders] = useState([]);
-  const [localOrderStatuses, setLocalOrderStatuses] = useState(() => getAllOrderStatuses());
+  const [orderEtaDrafts, setOrderEtaDrafts] = useState({});
+  const [orderUpdatingId, setOrderUpdatingId] = useState(null);
   const [statsQuery, setStatsQuery] = useState('');
   const [statsSort, setStatsSort] = useState('orders24h_desc');
 
@@ -574,6 +575,43 @@ export function AdminModal({ onClose, toast }) {
       setAdminOrders([]);
     } finally {
       setAdminOrdersLoading(false);
+    }
+  };
+
+  const updateOrderStatus = async (order, nextStatus) => {
+    if (!adminId || orderUpdatingId === order.id) return;
+    setOrderUpdatingId(order.id);
+    try {
+      const payload = { status: nextStatus };
+      if (!['delivered', 'cancelled'].includes(nextStatus)) {
+        payload.estimated_minutes = Number(orderEtaDrafts[String(order.id)] || 30);
+      }
+      const updated = await api.admin.orders.update(adminId, order.id, payload);
+      setAdminOrders((current) => current.map((item) => item.id === order.id ? updated : item));
+      toast?.ok?.(t('admin_order_status_saved'));
+    } catch (e) {
+      toast?.err?.(e.message || t('admin_table_action_failed'));
+    } finally {
+      setOrderUpdatingId(null);
+    }
+  };
+
+  const updateOrderEstimate = async (order) => {
+    const minutes = Number(orderEtaDrafts[String(order.id)] ?? 30);
+    if (!Number.isInteger(minutes) || minutes < 1 || minutes > 240) {
+      toast?.err?.(t('admin_order_eta_invalid'));
+      return;
+    }
+    if (['delivered', 'cancelled'].includes(order.status)) return;
+    setOrderUpdatingId(order.id);
+    try {
+      const updated = await api.admin.orders.update(adminId, order.id, { estimated_minutes: minutes });
+      setAdminOrders((current) => current.map((item) => item.id === order.id ? updated : item));
+      toast?.ok?.(t('admin_order_eta_saved'));
+    } catch (e) {
+      toast?.err?.(e.message || t('admin_table_action_failed'));
+    } finally {
+      setOrderUpdatingId(null);
     }
   };
 
@@ -1810,8 +1848,10 @@ export function AdminModal({ onClose, toast }) {
                 {adminOrders.map((order) => {
                   const rest = restaurantById.get(order?.restaurant_id)?.address || (order?.restaurant_id ? `Ресторан #${order.restaurant_id}` : 'Не указан');
                   const items = Array.isArray(order?.items) ? order.items : [];
-                  const currentStatus = localOrderStatuses[String(order.id)] || 'pending';
-                  const currentIdx = ORDER_STATUS_FLOW.indexOf(currentStatus);
+                  const currentStatus = order.status || 'pending';
+                  const statusFlow = order.fulfillment === 'delivery'
+                    ? ORDER_STATUS_FLOW
+                    : ORDER_STATUS_FLOW.filter((status) => status !== 'on_the_way');
                   return (
                     <div key={order.id} className="admin-row" style={{ flexDirection: 'column', alignItems: 'stretch', gap: 10 }}>
                       <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
@@ -1822,7 +1862,7 @@ export function AdminModal({ onClose, toast }) {
                               {order?.fulfillment === 'pickup' ? 'Самовывоз' : 'Доставка'}
                             </span>
                             <span className={`admin-status ${ORDER_STATUS_CLS[currentStatus] || 'wait'}`}>
-                              {ORDER_STATUS_LABELS[currentStatus] || currentStatus}
+                              {t(`order_status_${currentStatus}`) || ORDER_STATUS_LABELS[currentStatus] || currentStatus}
                             </span>
                           </div>
                           <div className="admin-row-sub">
@@ -1833,6 +1873,11 @@ export function AdminModal({ onClose, toast }) {
                           </div>
                           {order?.address && <div className="admin-row-sub">📍 {order.address}</div>}
                           {order?.comment && <div className="admin-row-sub">💬 {order.comment}</div>}
+                          {order?.estimated_ready_at && !['delivered', 'cancelled'].includes(currentStatus) && (
+                            <div className="admin-row-sub">
+                              Примерно до {new Date(order.estimated_ready_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                            </div>
+                          )}
                           <div className="admin-order-items" style={{ marginTop: 6 }}>
                             {items.length === 0 && <span className="admin-order-chip">Без состава</span>}
                             {items.map((item, idx) => (
@@ -1844,32 +1889,54 @@ export function AdminModal({ onClose, toast }) {
                         </div>
                       </div>
                       {/* Status stepper */}
+                      <label className="admin-row-sub" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                        {t('admin_order_eta_label')}
+                        <input
+                          className="fi admin-mini"
+                          type="number"
+                          min="1"
+                          max="240"
+                          value={orderEtaDrafts[String(order.id)] ?? (
+                            order.estimated_ready_at
+                              ? Math.max(1, Math.ceil((new Date(order.estimated_ready_at).getTime() - Date.now()) / 60000))
+                              : 30
+                          )}
+                          onChange={(event) => setOrderEtaDrafts((current) => ({
+                            ...current,
+                            [String(order.id)]: event.target.value,
+                          }))}
+                          style={{ width: 90 }}
+                        />
+                        <button
+                          type="button"
+                          className="btn btn-ghost"
+                          disabled={orderUpdatingId === order.id || ['delivered', 'cancelled'].includes(currentStatus)}
+                          onClick={() => updateOrderEstimate(order)}
+                        >
+                          {t('admin_order_eta_save')}
+                        </button>
+                      </label>
                       <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                        {ORDER_STATUS_FLOW.map((s, i) => (
+                        {statusFlow.map((s) => (
                           <button
                             key={s}
                             type="button"
-                            className={`btn ${i === currentIdx ? 'btn-gold' : i < currentIdx ? 'btn-ghost' : 'btn-ghost'}`}
+                            className={`btn ${s === currentStatus ? 'btn-gold' : 'btn-ghost'}`}
                             style={{
                               fontSize: 10, padding: '5px 10px', letterSpacing: 1,
-                              opacity: i < currentIdx ? 0.45 : 1,
                             }}
-                            onClick={() => {
-                              setOrderStatus(order.id, s);
-                              setLocalOrderStatuses(getAllOrderStatuses());
-                            }}
+                            disabled={orderUpdatingId === order.id || s === currentStatus}
+                            onClick={() => updateOrderStatus(order, s)}
                           >
-                            {i < currentIdx ? '✓' : ''} {ORDER_STATUS_LABELS[s]}
+                            {t(`order_status_${s}`) || ORDER_STATUS_LABELS[s]}
                           </button>
                         ))}
                         <button
                           type="button"
                           className="btn btn-outline-gold"
                           style={{ fontSize: 10, padding: '5px 10px', letterSpacing: 1 }}
-                          onClick={() => {
-                            setOrderStatus(order.id, 'cancelled');
-                            setLocalOrderStatuses(getAllOrderStatuses());
-                          }}
+                          disabled={orderUpdatingId === order.id || currentStatus === 'cancelled'}
+                          onClick={() => updateOrderStatus(order, 'cancelled')}
                         >
                           Отменить
                         </button>

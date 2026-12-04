@@ -18,15 +18,7 @@ function tr(msgByLang) {
   return msgByLang?.[lang] || msgByLang?.ru || '';
 }
 
-async function getCsrfToken() {
-  if (typeof document === 'undefined') return '';
-  const entry = document.cookie.split('; ').find((part) => part.startsWith('emae_csrf='));
-  if (entry) {
-    cachedCsrfToken = decodeURIComponent(entry.slice('emae_csrf='.length));
-    return cachedCsrfToken;
-  }
-  if (cachedCsrfToken) return cachedCsrfToken;
-
+async function requestCsrfToken() {
   let response;
   try {
     response = await fetch(`${API_BASE}/auth/csrf`, { credentials: 'include' });
@@ -45,6 +37,34 @@ async function getCsrfToken() {
   }
   cachedCsrfToken = payload.csrf_token;
   return cachedCsrfToken;
+}
+
+async function getCsrfToken() {
+  if (typeof document === 'undefined') return '';
+  const entry = document.cookie.split('; ').find((part) => part.startsWith('emae_csrf='));
+  if (entry) {
+    cachedCsrfToken = decodeURIComponent(entry.slice('emae_csrf='.length));
+    return cachedCsrfToken;
+  }
+  if (cachedCsrfToken) return cachedCsrfToken;
+  return requestCsrfToken();
+}
+
+async function fetchWithCsrfRecovery(url, init) {
+  let response = await fetch(url, init);
+  if (response.status !== 403 || !init.headers['X-CSRF-Token']) return response;
+
+  let payload = null;
+  try {
+    payload = await response.clone().json();
+  } catch {
+    payload = null;
+  }
+  if (payload?.detail !== 'Invalid CSRF token') return response;
+
+  init.headers['X-CSRF-Token'] = await requestCsrfToken();
+  response = await fetch(url, init);
+  return response;
 }
 
 const ERR_MIXED_CONTENT = {
@@ -81,7 +101,7 @@ async function requestJson(path, options = {}) {
 
   let res;
   try {
-    res = await fetch(`${API_BASE}${path}`, init);
+    res = await fetchWithCsrfRecovery(`${API_BASE}${path}`, init);
   } catch {
     if (typeof window !== 'undefined') {
       const pageProto = window.location?.protocol || '';
@@ -113,7 +133,7 @@ async function uploadForm(path, formData) {
   const csrfToken = await getCsrfToken();
   let res;
   try {
-    res = await fetch(`${API_BASE}${path}`, {
+    res = await fetchWithCsrfRecovery(`${API_BASE}${path}`, {
       method: 'POST',
       credentials: 'include',
       headers: csrfToken ? { 'X-CSRF-Token': csrfToken } : {},
@@ -318,6 +338,14 @@ export const api = {
       return requestJson('/menu/cats');
     },
 
+    recommendations: async (budget = null, cartIds = []) => {
+      const params = new URLSearchParams();
+      if (budget) params.set('budget', String(budget));
+      if (cartIds.length) params.set('cart_ids', cartIds.join(','));
+      const query = params.toString();
+      return requestJson(`/menu/recommendations${query ? `?${query}` : ''}`);
+    },
+
     adminList: async (adminId) => {
       return requestJson(`/menu/items?include_inactive=1&admin_id=${encodeURIComponent(String(adminId || ''))}`);
     },
@@ -413,6 +441,11 @@ export const api = {
       const params = new URLSearchParams({ restaurant_id: String(restaurantId), date, time });
       return requestJson(`/reservations/availability?${params.toString()}`);
     },
+
+    joinWaitlist: async (payload) => requestJson('/reservations/waitlist', { method: 'POST', body: payload }),
+    myWaitlist: async () => requestJson('/reservations/waitlist/mine'),
+    cancelWaitlist: async (entryId) => requestJson(`/reservations/waitlist/${entryId}`, { method: 'DELETE' }),
+    bookWaitlistOffer: async (entryId) => requestJson(`/reservations/waitlist/${entryId}/book`, { method: 'POST' }),
   },
 
   user: {
@@ -434,6 +467,8 @@ export const api = {
   },
 
   orders: {
+    mine: async () => requestJson('/orders/mine'),
+
     create: async (userId, payload) => {
       const qp = userId ? `?user_id=${encodeURIComponent(String(userId))}` : '';
       return requestJson(`/orders${qp}`, {
@@ -443,10 +478,25 @@ export const api = {
     },
   },
 
+  loyalty: {
+    account: async () => requestJson('/loyalty/account'),
+    startTowerGame: async () => requestJson('/loyalty/game/start', { method: 'POST', body: {} }),
+    dropTowerBlock: async (sessionId, dropIndex, left) => requestJson('/loyalty/game/drop', {
+      method: 'POST',
+      body: { session_id: sessionId, drop_index: dropIndex, left },
+    }),
+  },
+
   admin: {
     orders: {
       list: async (adminId) => {
         return requestJson(`/admin/orders/?admin_id=${encodeURIComponent(String(adminId || ''))}`);
+      },
+      update: async (adminId, orderId, payload) => {
+        return requestJson(`/admin/orders/${orderId}?admin_id=${encodeURIComponent(String(adminId || ''))}`, {
+          method: 'PUT',
+          body: payload,
+        });
       },
     },
     reservations: {
