@@ -18,15 +18,7 @@ function tr(msgByLang) {
   return msgByLang?.[lang] || msgByLang?.ru || '';
 }
 
-async function getCsrfToken() {
-  if (typeof document === 'undefined') return '';
-  const entry = document.cookie.split('; ').find((part) => part.startsWith('emae_csrf='));
-  if (entry) {
-    cachedCsrfToken = decodeURIComponent(entry.slice('emae_csrf='.length));
-    return cachedCsrfToken;
-  }
-  if (cachedCsrfToken) return cachedCsrfToken;
-
+async function requestCsrfToken() {
   let response;
   try {
     response = await fetch(`${API_BASE}/auth/csrf`, { credentials: 'include' });
@@ -45,6 +37,34 @@ async function getCsrfToken() {
   }
   cachedCsrfToken = payload.csrf_token;
   return cachedCsrfToken;
+}
+
+async function getCsrfToken() {
+  if (typeof document === 'undefined') return '';
+  const entry = document.cookie.split('; ').find((part) => part.startsWith('emae_csrf='));
+  if (entry) {
+    cachedCsrfToken = decodeURIComponent(entry.slice('emae_csrf='.length));
+    return cachedCsrfToken;
+  }
+  if (cachedCsrfToken) return cachedCsrfToken;
+  return requestCsrfToken();
+}
+
+async function fetchWithCsrfRecovery(url, init) {
+  let response = await fetch(url, init);
+  if (response.status !== 403 || !init.headers['X-CSRF-Token']) return response;
+
+  let payload = null;
+  try {
+    payload = await response.clone().json();
+  } catch {
+    payload = null;
+  }
+  if (payload?.detail !== 'Invalid CSRF token') return response;
+
+  init.headers['X-CSRF-Token'] = await requestCsrfToken();
+  response = await fetch(url, init);
+  return response;
 }
 
 const ERR_MIXED_CONTENT = {
@@ -81,7 +101,7 @@ async function requestJson(path, options = {}) {
 
   let res;
   try {
-    res = await fetch(`${API_BASE}${path}`, init);
+    res = await fetchWithCsrfRecovery(`${API_BASE}${path}`, init);
   } catch {
     if (typeof window !== 'undefined') {
       const pageProto = window.location?.protocol || '';
@@ -113,7 +133,7 @@ async function uploadForm(path, formData) {
   const csrfToken = await getCsrfToken();
   let res;
   try {
-    res = await fetch(`${API_BASE}${path}`, {
+    res = await fetchWithCsrfRecovery(`${API_BASE}${path}`, {
       method: 'POST',
       credentials: 'include',
       headers: csrfToken ? { 'X-CSRF-Token': csrfToken } : {},
