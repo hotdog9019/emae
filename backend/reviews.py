@@ -1,5 +1,10 @@
+import base64
+import binascii
+
 from fastapi import APIRouter, Depends, HTTPException, status
-from pydantic import BaseModel
+from fastapi.responses import Response
+from pydantic import BaseModel, Field
+from fastapi import Request
 from sqlalchemy.orm import Session
 from sqlalchemy import desc
 from database import get_db
@@ -13,6 +18,7 @@ class ReviewCreate(BaseModel):
     rating: int = 5
     text: str
     order_id: str | None = None
+    photo_data: str | None = Field(default=None, max_length=4_200_000)
 
 
 class ReviewReply(BaseModel):
@@ -42,6 +48,7 @@ def _payload(r: Review) -> dict:
         "is_featured": bool(r.is_featured),
         "order_id": r.order_id,
         "created_at": r.created_at,
+        "photo_url": f"/api/reviews/{r.id}/photo" if r.photo_data else None,
     }
 
 
@@ -55,13 +62,34 @@ def list_reviews(featured_only: bool = False, db: Session = Depends(get_db)):
 
 
 @router.post("/")
-def create_review(payload: ReviewCreate, user_id: int | None = None, db: Session = Depends(get_db)):
+def create_review(payload: ReviewCreate, request: Request, user_id: int | None = None, db: Session = Depends(get_db)):
     text = (payload.text or "").strip()
     if not text:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="text is required")
     rating = max(1, min(5, int(payload.rating or 5)))
 
     author_name = (payload.author_name or "").strip()
+    photo_data = None
+    photo_mime_type = None
+    if payload.photo_data:
+        try:
+            header, encoded = payload.photo_data.split(",", 1)
+            photo_mime_type = header.removeprefix("data:").split(";", 1)[0].lower()
+            photo_data = base64.b64decode(encoded, validate=True)
+        except (ValueError, binascii.Error):
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid review photo")
+        allowed_signatures = {
+            "image/jpeg": photo_data.startswith(b"\xff\xd8\xff"),
+            "image/png": photo_data.startswith(b"\x89PNG\r\n\x1a\n"),
+            "image/webp": len(photo_data) >= 12 and photo_data.startswith(b"RIFF") and photo_data[8:12] == b"WEBP",
+        }
+        if photo_mime_type not in allowed_signatures or not allowed_signatures[photo_mime_type]:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Unsupported review photo format")
+        if len(photo_data) > 3 * 1024 * 1024:
+            raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail="Review photo exceeds 3 MB")
+    current_user = getattr(request.state, "user", None)
+    if current_user:
+        user_id = current_user.id
     if not author_name:
         if user_id:
             u = db.query(User).filter(User.id == user_id).first()
@@ -76,11 +104,25 @@ def create_review(payload: ReviewCreate, user_id: int | None = None, db: Session
         text=text,
         order_id=(payload.order_id or "").strip() or None,
         is_featured=False,
+        photo_data=photo_data,
+        photo_mime_type=photo_mime_type,
     )
     db.add(r)
     db.commit()
     db.refresh(r)
     return _payload(r)
+
+
+@router.get("/{review_id}/photo")
+def get_review_photo(review_id: int, db: Session = Depends(get_db)):
+    review = db.query(Review).filter(Review.id == review_id).first()
+    if not review or not review.photo_data or not review.photo_mime_type:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Review photo not found")
+    return Response(
+        content=review.photo_data,
+        media_type=review.photo_mime_type,
+        headers={"Cache-Control": "public, max-age=86400", "X-Content-Type-Options": "nosniff"},
+    )
 
 
 @router.put("/{review_id}/reply")

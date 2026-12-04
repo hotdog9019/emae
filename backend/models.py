@@ -1,4 +1,4 @@
-﻿from sqlalchemy import Column, Integer, String, DateTime, Text, Boolean, ForeignKey, Float
+from sqlalchemy import Column, Integer, String, DateTime, Text, Boolean, ForeignKey, Float, LargeBinary, UniqueConstraint
 from sqlalchemy.orm import relationship
 from sqlalchemy.sql import func
 from database import Base
@@ -297,6 +297,38 @@ class Review(Base):
     admin_reply = Column(Text, nullable=True)
     is_featured = Column(Boolean, nullable=False, default=False)
     order_id = Column(String, nullable=True)
+    photo_data = Column(LargeBinary, nullable=True)
+    photo_mime_type = Column(String, nullable=True)
     created_at = Column(DateTime(timezone=True), nullable=True, server_default=func.now())
 
     user = relationship("User")
+
+
+class UserCartItem(Base):
+    __tablename__ = "user_cart_items"
+    __table_args__ = (UniqueConstraint("user_id", "menu_item_id", name="uq_user_cart_menu_item"),)
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    menu_item_id = Column(Integer, ForeignKey("menu_items.id"), nullable=False)
+    quantity = Column(Integer, nullable=False, default=1)
+
+
+class UserFavorite(Base):
+    __tablename__ = "user_favorites"
+    __table_args__ = (UniqueConstraint("user_id", "menu_item_id", name="uq_user_favorite_menu_item"),)
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    menu_item_id = Column(Integer, ForeignKey("menu_items.id"), nullable=False)
+
+
+class ContactMessage(Base):
+    __tablename__ = "contact_messages"
+
+    id = Column(Integer, primary_key=True, index=True)
+    name = Column(String, nullable=False)
+    phone = Column(String, nullable=False)
+    message = Column(Text, nullable=True)
+    is_read = Column(Boolean, nullable=False, default=False)
+    created_at = Column(DateTime(timezone=True), nullable=True, server_default=func.now())

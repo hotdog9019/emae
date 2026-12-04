@@ -33,6 +33,7 @@ export function ProfileModal({ onClose, toast, onRepeatOrder }) {
   const [eventsLoading, setEventsLoading] = useState(false);
   const [reservations, setReservations] = useState([]);
   const [reservationsLoading, setReservationsLoading] = useState(false);
+  const [reservationCancelId, setReservationCancelId] = useState(null);
   const [orders, setOrders] = useState([]);
   const [orderStatuses, setOrderStatuses] = useState({});
   const [historyTab, setHistoryTab] = useState('reservations');
@@ -146,6 +147,19 @@ export function ProfileModal({ onClose, toast, onRepeatOrder }) {
   }, []);
 
   const update = (key, value) => setForm(prev => ({ ...prev, [key]: value }));
+
+  const cancelReservation = async (reservationId) => {
+    setReservationCancelId(reservationId);
+    try {
+      const updated = await api.reservations.cancel(reservationId);
+      setReservations((current) => current.map((reservation) => reservation.id === reservationId ? updated : reservation));
+      toast.ok(t('profile_reservation_cancelled'));
+    } catch (error) {
+      toast.err(error.message || t('profile_cancel_reservation_error'));
+    } finally {
+      setReservationCancelId(null);
+    }
+  };
 
   const save = async () => {
     if (!user?.id) return;
@@ -337,6 +351,7 @@ export function ProfileModal({ onClose, toast, onRepeatOrder }) {
                     ) : (
                       <div className="history-list">
                         {reservations.slice().sort((a, b) => new Date(b.date + 'T' + (b.time || '00:00')) - new Date(a.date + 'T' + (a.time || '00:00'))).map(r => {
+                        const canCancel = !r.is_cancelled && new Date(`${r.date}T${r.time || '00:00'}`) > new Date();
                           const status = r.is_cancelled ? t('profile_history_status_cancelled') : r.is_confirmed ? t('profile_history_status_confirmed') : t('profile_history_status_pending');
                           const statusCls = r.is_cancelled ? 'bad' : r.is_confirmed ? 'ok' : 'wait';
                           return (
@@ -346,6 +361,17 @@ export function ProfileModal({ onClose, toast, onRepeatOrder }) {
                                 <span className={`admin-status ${statusCls}`} style={{ fontSize: 9, padding: '3px 7px', letterSpacing: 1.5 }}>{status}</span>
                               </div>
                               <div className="history-item-meta">{t('guests_short', { count: r.guests })}{r.restaurant?.address ? ` · ${r.restaurant.address}` : ''}</div>
+                              {canCancel && (
+                                <button
+                                  type="button"
+                                  className="btn btn-ghost btn-small"
+                                  style={{ marginTop: 10 }}
+                                  disabled={reservationCancelId === r.id}
+                                  onClick={() => cancelReservation(r.id)}
+                                >
+                                  {reservationCancelId === r.id ? t('loading') : t('profile_cancel_reservation')}
+                                </button>
+                              )}
                             </div>
                           );
                         })}

@@ -16,6 +16,16 @@ npm start
 - логин/пароль по умолчанию: `admin` / `admin123`
 - можно переопределить через `.env`: `ADMIN_USERNAME`, `ADMIN_PASSWORD`
 
+Демо-администратор создаётся только вне production. В production задайте отдельные `ADMIN_USERNAME` и `ADMIN_PASSWORD` для первичного создания администратора.
+
+## Сессия и данные пользователя
+
+После входа сервер устанавливает подписанную HttpOnly-cookie; фронтенд восстанавливает сессию через `/api/auth/session`. Для изменяющих запросов используется подписанный CSRF-токен. Корзина авторизованного пользователя и избранное сохраняются в SQLite (гостевая корзина до входа хранится в браузере); обращения с формы контактов доступны администратору, фотографии отзывов сохраняются в базе, а бронирования доступны владельцу и администратору.
+
+Для production установите `APP_ENV=production`, задайте уникальный `AUTH_SECRET_KEY` (не менее 32 байт), `ADMIN_USERNAME` и `ADMIN_PASSWORD`; секрет можно сгенерировать командой `python -c "import secrets; print(secrets.token_urlsafe(48))"`. Для локальной разработки используйте один hostname для фронтенда и API: пример `.env` настроен на `localhost`. Для cross-site размещения нужны HTTPS, `AUTH_COOKIE_SECURE=1`, `AUTH_COOKIE_SAMESITE=none` и `CORS_ALLOW_CREDENTIALS=1`; не используйте `CORS_ALLOW_ALL=1` с cookie-сессиями.
+
+`ALLOW_DEMO_PRO_ACTIVATION=1` включает тестовое самостоятельное включение PRO. Не включайте эту настройку в production.
+
 ## PRO (demo)
 В профиле можно включить PRO. Сейчас это демо-активация (без оплаты) — открывает бронирование нескольких столов и закрытые мероприятия, а также VIP-линию в чате поддержки.
 
@@ -51,7 +61,7 @@ curl -L -X POST "https://ngw.devices.sberbank.ru:9443/api/v2/oauth" \
 - Backend: `backend/ai.py` (эндпоинты: `/api/ai/support/thread/{id}/reply` и `/api/ai/admin/thread/{id}/reply`)
 - Frontend: `src/components/support/SupportWidget.jsx` и `src/components/admin/AdminModal.jsx`
 
-Важно: сейчас “авторизация” в API упрощённая (через `user_id/admin_id`), для продакшена добавь нормальные токены/сессии и лимиты на запросы к ИИ.
+Важно: не включайте demo PRO-активацию в production. Также настройте лимиты запросов для публичных форм, входа и запросов к ИИ.
 
 ## Локальное тестирование + CORS
 

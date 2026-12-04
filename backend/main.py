@@ -1,6 +1,6 @@
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from database import engine, Base
 import auth_new as auth
@@ -15,6 +15,8 @@ import admin_orders
 import reviews as reviews_module
 import uploads
 import ai
+import contacts
+import user_data
 from Telegram import router as telegram_official_router
 import models
 import os
@@ -27,6 +29,8 @@ from typing import Optional
 from utils import hash_password
 from datetime import datetime
 import json
+import re
+from security import CSRF_COOKIE, SESSION_COOKIE, get_current_user, valid_csrf_token
 
 
 def load_dotenv_files():
@@ -67,8 +71,9 @@ def seed_restaurants():
         db.commit()
 
         # Создаем дефолтного админа (для разработки/демо)
-        admin_username = (os.getenv("ADMIN_USERNAME") or "admin").strip()
-        admin_password = (os.getenv("ADMIN_PASSWORD") or "admin123").strip()
+        production = (os.getenv("APP_ENV") or "").strip().lower() == "production"
+        admin_username = (os.getenv("ADMIN_USERNAME") or ("" if production else "admin")).strip()
+        admin_password = (os.getenv("ADMIN_PASSWORD") or ("" if production else "admin123")).strip()
         if admin_username and admin_password:
             existing_admin = db.query(User).filter((User.name == admin_username) | (User.username == admin_username)).first()
             if not existing_admin:
@@ -369,12 +374,135 @@ migrate_legacy_tables_schema()
 migrate_legacy_menu_items_schema()
 migrate_legacy_orders_schema()
 
+
+def migrate_review_photo_schema():
+    db: Session = SessionLocal()
+    try:
+        columns = {row[1] for row in db.execute(text("PRAGMA table_info(reviews)")).fetchall()}
+        if not columns:
+            return
+        if "photo_data" not in columns:
+            db.execute(text("ALTER TABLE reviews ADD COLUMN photo_data BLOB"))
+        if "photo_mime_type" not in columns:
+            db.execute(text("ALTER TABLE reviews ADD COLUMN photo_mime_type VARCHAR"))
+        db.commit()
+    finally:
+        db.close()
+
 # Создаем приложение FastAPI
 app = FastAPI(
     title="Restaurant API",
     description="API для ресторана с функциями регистрации и бронирования",
     version="1.0.0"
 )
+migrate_review_photo_schema()
+
+
+def _is_public_api_request(method: str, path: str) -> bool:
+    normalized = path.rstrip("/") or "/"
+    if method == "GET":
+        if normalized in {
+            "/api/auth/public-config",
+            "/api/auth/csrf",
+            "/api/auth/telegram/official/widget-config",
+            "/api/auth/telegram/official/callback",
+            "/api/menu/items",
+            "/api/menu/cats",
+            "/api/restaurants",
+            "/api/reviews",
+            "/api/events",
+            "/api/reservations/availability",
+        }:
+            return True
+        if re.fullmatch(r"/api/restaurants/\d+/tables", normalized):
+            return True
+        if re.fullmatch(r"/api/reviews/\d+/photo", normalized):
+            return True
+    if method == "POST" and normalized in {
+        "/api/auth/register",
+        "/api/auth/login",
+        "/api/auth/google/callback",
+        "/api/auth/telegram/callback",
+        "/api/auth/vk/callback",
+        "/api/auth/vkid/login",
+        "/api/reviews",
+        "/api/contacts",
+        "/api/orders",
+    }:
+        return True
+    return False
+
+
+@app.middleware("http")
+async def authenticate_api_requests(request: Request, call_next):
+    path = request.url.path
+    if request.method == "OPTIONS" or not path.startswith("/api/"):
+        return await call_next(request)
+
+    if (
+        request.method not in {"GET", "HEAD", "OPTIONS"}
+        and SESSION_COOKIE in request.cookies
+        and not valid_csrf_token(
+            request.cookies.get(CSRF_COOKIE),
+            request.headers.get("x-csrf-token"),
+        )
+    ):
+        return JSONResponse(status_code=403, content={"detail": "Invalid CSRF token"})
+
+    public_request = _is_public_api_request(request.method, path)
+    user = None
+    token = request.cookies.get(SESSION_COOKIE)
+    user_id = request.query_params.get("user_id")
+    if token or not public_request or user_id:
+        db = SessionLocal()
+        try:
+            user = get_current_user(request, db)
+        except HTTPException as error:
+            if not public_request or user_id:
+                return JSONResponse(status_code=error.status_code, content={"detail": error.detail})
+        finally:
+            db.close()
+    request.state.user = user
+
+    if user:
+        if user_id and str(user.id) != user_id:
+            return JSONResponse(status_code=403, content={"detail": "Cannot access another user's data"})
+
+        admin_id = request.query_params.get("admin_id")
+        path_requires_admin = (
+            path.startswith("/api/admin/")
+            or path.startswith("/api/uploads/")
+            or path in {"/api/auth/users", "/api/roles", "/api/permissions", "/api/categories", "/api/goods", "/api/baskets"}
+            or path.startswith(("/api/roles/", "/api/permissions/", "/api/categories/", "/api/goods/", "/api/baskets/"))
+        )
+        if admin_id or path_requires_admin:
+            role_name = getattr(getattr(user, "role", None), "name", None)
+            if role_name != "admin":
+                return JSONResponse(status_code=403, content={"detail": "Admin only"})
+            if admin_id and str(user.id) != admin_id:
+                return JSONResponse(status_code=403, content={"detail": "Invalid admin identity"})
+
+        user_path = re.match(r"^/api/auth/users/(\d+)(?:/(?:profile|pro))?$", path)
+        if user_path and int(user_path.group(1)) != user.id:
+            role_name = getattr(getattr(user, "role", None), "name", None)
+            if role_name != "admin":
+                return JSONResponse(status_code=403, content={"detail": "Cannot access another user's data"})
+
+        reservation_user_path = re.match(r"^/api/reservations/user/(\d+)$", path)
+        if reservation_user_path and int(reservation_user_path.group(1)) != user.id:
+            role_name = getattr(getattr(user, "role", None), "name", None)
+            if role_name != "admin":
+                return JSONResponse(status_code=403, content={"detail": "Cannot access another user's reservations"})
+
+        if path.rstrip("/") == "/api/reservations":
+            role_name = getattr(getattr(user, "role", None), "name", None)
+            if role_name != "admin":
+                return JSONResponse(status_code=403, content={"detail": "Admin only"})
+    elif not public_request:
+        return JSONResponse(status_code=401, content={"detail": "Authentication required"})
+
+    return await call_next(request)
+
 
 # Добавляем CORS middleware для работы с фронтендом
 def _csv(value: str) -> list[str]:
@@ -412,7 +540,12 @@ if not frontend_origin_regex:
     # Allow any localhost port by default (handy for "serve", Vite, etc.)
     frontend_origin_regex = r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$"
 
-cors_allow_credentials = (os.getenv("CORS_ALLOW_CREDENTIALS") or "").strip().lower() in {"1", "true", "yes", "on"}
+cors_credentials_env = os.getenv("CORS_ALLOW_CREDENTIALS")
+cors_allow_credentials = (
+    cors_credentials_env.strip().lower() in {"1", "true", "yes", "on"}
+    if cors_credentials_env is not None
+    else not cors_allow_all
+)
 if cors_allow_all:
     allow_origins = ["*"]
     frontend_origin_regex = None
@@ -425,6 +558,7 @@ app.add_middleware(
     allow_credentials=cors_allow_credentials,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["X-CSRF-Token"],
 )
 
 # Подключаем роутеры
@@ -441,6 +575,8 @@ app.include_router(orders.router)
 app.include_router(admin_orders.router)
 app.include_router(reviews_module.router)
 app.include_router(uploads.router)
+app.include_router(contacts.router)
+app.include_router(user_data.router)
 
 # seed restaurants/tables if not present
 seed_restaurants()
