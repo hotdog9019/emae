@@ -10,12 +10,15 @@ from starlette.requests import Request
 from admin_orders import OrderUpdate, update_order
 from database import Base
 from loyalty import (
+    TowerBlockDrop,
     account_payload,
     award_order_points,
+    drop_tower_block,
     earned_points,
     maximum_redemption,
     points_balance,
     refund_order_points,
+    start_tower_game,
     tier_for_spend,
 )
 from models import (
@@ -26,6 +29,8 @@ from models import (
     ReservationWaitlist,
     Restaurant,
     Table,
+    TowerGameProgress,
+    TowerGameSession,
     User,
 )
 from orders import OrderCreate, OrderItem, create_order
@@ -281,6 +286,95 @@ class LoyaltyTests(unittest.TestCase):
         with self.assertRaises(HTTPException) as raised:
             update_order(order.id, OrderUpdate(status="cancelled"), self.user.id, self.user, self.session)
         self.assertEqual(raised.exception.status_code, 409)
+
+    def test_tower_game_rewards_every_twenty_valid_blocks_and_points_redeem_at_checkout(self):
+        game = start_tower_game(current_user=self.user, db=self.session)
+        total_awarded = 0
+
+        for drop_index in range(40):
+            session = self.session.query(TowerGameSession).filter(
+                TowerGameSession.id == game["session_id"]
+            ).first()
+            speed = (5 + min(session.height * 0.1, 3)) * 60
+            session.last_drop_at = datetime.now(timezone.utc) - timedelta(seconds=320 / speed)
+            self.session.commit()
+
+            result = drop_tower_block(
+                TowerBlockDrop(
+                    session_id=game["session_id"],
+                    drop_index=drop_index,
+                    left=320,
+                ),
+                current_user=self.user,
+                db=self.session,
+            )
+            self.assertTrue(result["accepted"])
+            total_awarded += result["points_awarded"]
+
+        self.assertEqual(total_awarded, 2)
+        self.assertEqual(points_balance(self.session, self.user.id), 2)
+        account = account_payload(self.session, self.user.id)
+        self.assertEqual(account["points_balance"], 2)
+        self.assertEqual(
+            [item["kind"] for item in account["transactions"]].count("game_earned"),
+            2,
+        )
+
+        request = Request({
+            "type": "http",
+            "method": "POST",
+            "path": "/api/orders",
+            "headers": [],
+            "query_string": b"",
+            "server": ("test", 80),
+            "client": ("test", 1234),
+            "scheme": "http",
+            "state": {"user": self.user},
+        })
+        created = create_order(
+            OrderCreate(
+                items=[OrderItem(id=self.menu_item.id, qty=1)],
+                points_to_redeem=2,
+            ),
+            request,
+            user_id=self.user.id,
+            db=self.session,
+        )
+        self.assertEqual(created["points_redeemed"], 2)
+        self.assertEqual(points_balance(self.session, self.user.id), 0)
+
+    def test_tower_game_drop_retry_does_not_award_blocks_twice(self):
+        game = start_tower_game(current_user=self.user, db=self.session)
+        session = self.session.query(TowerGameSession).filter(
+            TowerGameSession.id == game["session_id"]
+        ).first()
+        session.last_drop_at = datetime.now(timezone.utc) - timedelta(seconds=320 / 300)
+        self.session.commit()
+        payload = TowerBlockDrop(session_id=game["session_id"], drop_index=0, left=320)
+
+        first = drop_tower_block(payload, current_user=self.user, db=self.session)
+        retry = drop_tower_block(payload, current_user=self.user, db=self.session)
+
+        progress = self.session.query(TowerGameProgress).filter(
+            TowerGameProgress.user_id == self.user.id
+        ).first()
+        self.assertTrue(first["accepted"])
+        self.assertTrue(retry["accepted"])
+        self.assertEqual(progress.total_blocks, 1)
+
+    def test_tower_game_session_cannot_be_used_by_another_user(self):
+        game = start_tower_game(current_user=self.user, db=self.session)
+        other_user = User(name="other-player")
+        self.session.add(other_user)
+        self.session.commit()
+
+        with self.assertRaises(HTTPException) as raised:
+            drop_tower_block(
+                TowerBlockDrop(session_id=game["session_id"], drop_index=0, left=320),
+                current_user=other_user,
+                db=self.session,
+            )
+        self.assertEqual(raised.exception.status_code, 404)
 
 
 if __name__ == "__main__":

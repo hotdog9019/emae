@@ -460,6 +460,11 @@ export const api = {
 
   loyalty: {
     account: async () => requestJson('/loyalty/account'),
+    startTowerGame: async () => requestJson('/loyalty/game/start', { method: 'POST', body: {} }),
+    dropTowerBlock: async (sessionId, dropIndex, left) => requestJson('/loyalty/game/drop', {
+      method: 'POST',
+      body: { session_id: sessionId, drop_index: dropIndex, left },
+    }),
   },
 
   admin: {

@@ -403,7 +403,7 @@ function AppContent() {
       {page === 'reviews' && <ReviewsPage toast={toast} />}
       {page === 'events' && <EventsPage past={false} setPage={navigatePage} />}
       {page === 'past-events' && <EventsPage past={true} setPage={navigatePage} />}
-      {page === 'tower' && <TowerGame toast={toast} />}
+      {page === 'tower' && <TowerGame toast={toast} onOpenLogin={() => openModal('login')} />}
 
       <div className="site-credit">
         Сайт создан студией <strong>Жужи</strong>. Дизайн, разработка и поддержка цифрового продукта для ресторана.

@@ -233,6 +233,66 @@ class LoyaltyTransaction(Base):
     order = relationship("Order")
 
 
+class TowerGameProgress(Base):
+    __tablename__ = "tower_game_progress"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, unique=True, index=True)
+    total_blocks = Column(Integer, nullable=False, default=0)
+    best_height = Column(Integer, nullable=False, default=0)
+    updated_at = Column(DateTime(timezone=True), nullable=True, server_default=func.now(), onupdate=func.now())
+
+    user = relationship("User")
+
+
+class TowerGameSession(Base):
+    __tablename__ = "tower_game_sessions"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    height = Column(Integer, nullable=False, default=0)
+    top_left = Column(Integer, nullable=False)
+    top_width = Column(Integer, nullable=False)
+    last_drop_at = Column(DateTime(timezone=True), nullable=False)
+    is_over = Column(Boolean, nullable=False, default=False)
+    created_at = Column(DateTime(timezone=True), nullable=True, server_default=func.now())
+
+    user = relationship("User")
+
+
+class TowerGameDrop(Base):
+    __tablename__ = "tower_game_drops"
+    __table_args__ = (
+        UniqueConstraint("session_id", "drop_index", name="uq_tower_game_session_drop"),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    session_id = Column(Integer, ForeignKey("tower_game_sessions.id"), nullable=False, index=True)
+    drop_index = Column(Integer, nullable=False)
+    requested_left = Column(Integer, nullable=False)
+    top_left = Column(Integer, nullable=False)
+    top_width = Column(Integer, nullable=False)
+    height = Column(Integer, nullable=False)
+    accepted = Column(Boolean, nullable=False)
+    points_awarded = Column(Integer, nullable=False, default=0)
+    created_at = Column(DateTime(timezone=True), nullable=True, server_default=func.now())
+
+
+class TowerGameReward(Base):
+    __tablename__ = "tower_game_rewards"
+    __table_args__ = (
+        UniqueConstraint("user_id", "blocks_total", name="uq_tower_game_reward_blocks"),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    blocks_total = Column(Integer, nullable=False)
+    points = Column(Integer, nullable=False, default=1)
+    created_at = Column(DateTime(timezone=True), nullable=True, server_default=func.now())
+
+    user = relationship("User")
+
+
 class Restaurant(Base):
     __tablename__ = "restaurants"
 

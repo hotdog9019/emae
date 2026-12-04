@@ -674,7 +674,12 @@ export function ProfileModal({ onClose, toast, onRepeatOrder }) {
                               </span>
                             </div>
                             <div className="history-item-meta" style={{ marginTop: 6 }}>
-                              {t(`loyalty_transaction_${transaction.kind}`)} · #{transaction.order_id}
+                              {t(`loyalty_transaction_${transaction.kind}`)}
+                              {transaction.order_id
+                                ? ` · #${transaction.order_id}`
+                                : transaction.blocks_total
+                                  ? ` · ${t('loyalty_game_blocks_count', { count: transaction.blocks_total })}`
+                                  : ''}
                             </div>
                           </div>
                         ))}
