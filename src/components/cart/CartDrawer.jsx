@@ -95,7 +95,13 @@ function ReviewForm({ onSubmit, onSkip, t, user }) {
 export function CartDrawer({ cart, onClose, onQty, onRemove, toast, reservation, onReservationExpired, clearCart }) {
   const { t } = useI18n();
   const { user } = useAuth();
+  const toastRef = useRef(toast);
+  useEffect(() => { toastRef.current = toast; }, [toast]);
   const total = cart.reduce((s, i) => s + i.price * i.qty, 0);
+  const [loyaltyAccount, setLoyaltyAccount] = useState(null);
+  const [loyaltyLoading, setLoyaltyLoading] = useState(false);
+  const [pointsToRedeem, setPointsToRedeem] = useState('');
+  const [submitting, setSubmitting] = useState(false);
   const [step, setStep] = useState(1);
   const [fulfillment, setFulfillment] = useState('delivery');
   const [fulfillmentTime, setFulfillmentTime] = useState('');
@@ -110,6 +116,14 @@ export function CartDrawer({ cart, onClose, onQty, onRemove, toast, reservation,
   const [showReview, setShowReview] = useState(false);
   const yandexApiKey = process.env.REACT_APP_YANDEX_MAPS_API_KEY || '';
   const userKey = String(user?.id || 'guest');
+  const redemptionLimit = Math.min(
+    Math.max(0, Number(loyaltyAccount?.points_balance) || 0),
+    Math.floor(total * 0.75),
+  );
+  const redemptionAmount = Math.min(
+    redemptionLimit,
+    Math.max(0, Number.parseInt(pointsToRedeem, 10) || 0),
+  );
   const minDateTimeLocal = useMemo(() => {
     const now = new Date();
     const tz = now.getTimezoneOffset() * 60000;
@@ -152,6 +166,27 @@ export function CartDrawer({ cart, onClose, onQty, onRemove, toast, reservation,
     load();
     return () => { alive = false; };
   }, []);
+
+  useEffect(() => {
+    if (!user?.id) {
+      setLoyaltyAccount(null);
+      setLoyaltyLoading(false);
+      return undefined;
+    }
+    let alive = true;
+    setLoyaltyLoading(true);
+    api.loyalty.account()
+      .then((account) => {
+        if (alive) setLoyaltyAccount(account);
+      })
+      .catch((error) => {
+        if (alive) toastRef.current?.err?.(error.message || t('loyalty_account_error'));
+      })
+      .finally(() => {
+        if (alive) setLoyaltyLoading(false);
+      });
+    return () => { alive = false; };
+  }, [user?.id, t]);
 
   const isExpired = (r) => {
     if (!r || r.is_cancelled) return false;
@@ -200,6 +235,7 @@ export function CartDrawer({ cart, onClose, onQty, onRemove, toast, reservation,
   };
 
   const checkout = async () => {
+    if (submitting) return;
     if (!fulfillmentTime) {
       toast.err(t('cart_time_required'));
       return;
@@ -220,10 +256,12 @@ export function CartDrawer({ cart, onClose, onQty, onRemove, toast, reservation,
       return;
     }
     let savedOrder;
+    setSubmitting(true);
     try {
       savedOrder = await api.orders.create(user?.id || null, {
         items: cart.map(i => ({ id: i.id, qty: i.qty, price: i.price, name: i.name })),
         total,
+        points_to_redeem: user ? redemptionAmount : 0,
         fulfillment,
         fulfillment_time: fulfillmentTime,
         payment,
@@ -234,6 +272,8 @@ export function CartDrawer({ cart, onClose, onQty, onRemove, toast, reservation,
     } catch (error) {
       toast.err(error.message || t('order_save_failed'));
       return;
+    } finally {
+      setSubmitting(false);
     }
 
     const fLabel = fulfillment === 'pickup' ? t('fulfillment_pickup') : t('fulfillment_delivery');
@@ -247,8 +287,12 @@ export function CartDrawer({ cart, onClose, onQty, onRemove, toast, reservation,
       const order = {
         id: savedOrder.id,
         date: savedOrder.created_at || new Date().toISOString(),
-        items: cart.map(i => ({ id: i.id, name: i.name, qty: i.qty, price: i.price, img: i.img })),
-        total,
+        items: (savedOrder.items || cart).map((item) => ({
+          ...item,
+          img: cart.find((cartItem) => cartItem.id === item.id)?.img,
+        })),
+        total: savedOrder.total,
+        points_redeemed: savedOrder.points_redeemed || 0,
         fulfillment,
         fulfillmentTime: fulfillmentTime || '',
         payment,
@@ -517,6 +561,46 @@ export function CartDrawer({ cart, onClose, onQty, onRemove, toast, reservation,
                 </div>
               )}
 
+              {user && (
+                <div className="fg" style={{ marginBottom: 14 }}>
+                  <div className="fl">{t('loyalty_checkout_title')}</div>
+                  {loyaltyLoading ? (
+                    <div className="history-item-meta">{t('loading')}</div>
+                  ) : loyaltyAccount ? (
+                    <>
+                      <div className="history-item-meta" style={{ marginBottom: 7 }}>
+                        {t('loyalty_checkout_balance', { points: loyaltyAccount.points_balance })}
+                      </div>
+                      <input
+                        className="fi"
+                        type="number"
+                        min="0"
+                        max={redemptionLimit}
+                        step="1"
+                        value={pointsToRedeem}
+                        onChange={(event) => {
+                          const next = event.target.value;
+                          setPointsToRedeem(next === '' ? '' : String(Math.min(
+                            redemptionLimit,
+                            Math.max(0, Number.parseInt(next, 10) || 0),
+                          )));
+                        }}
+                        placeholder={t('loyalty_checkout_placeholder')}
+                        disabled={redemptionLimit === 0}
+                      />
+                      <div className="history-item-meta" style={{ marginTop: 6 }}>
+                        {t('loyalty_checkout_limit', { points: redemptionLimit })}
+                      </div>
+                      <div className="history-item-meta" style={{ marginTop: 4 }}>
+                        {t('loyalty_checkout_rule')}
+                      </div>
+                    </>
+                  ) : (
+                    <div className="history-item-meta">{t('loyalty_checkout_unavailable')}</div>
+                  )}
+                </div>
+              )}
+
               <div className="fg" style={{ marginBottom: 0 }}>
                 <div className="fl">{t('cart_comment')}</div>
                 <textarea className="fi" rows={2} value={comment} onChange={(e) => setComment(e.target.value)} placeholder={t('cart_comment_ph')} style={{ resize: 'none', lineHeight: 1.5 }} />
@@ -530,7 +614,7 @@ export function CartDrawer({ cart, onClose, onQty, onRemove, toast, reservation,
           <div className="d-foot">
             <div className="d-total">
               <span className="d-total-label">{t('total')}</span>
-              <span className="d-total-price">{total} ₽</span>
+              <span className="d-total-price">{step === 2 ? total - redemptionAmount : total} ₽</span>
             </div>
             {step === 1 ? (
               <button
@@ -545,8 +629,9 @@ export function CartDrawer({ cart, onClose, onQty, onRemove, toast, reservation,
                 type="button"
                 className="submit no-mt"
                 onClick={checkout}
+                disabled={submitting}
               >
-                {t('checkout')}
+                {submitting ? t('loading') : t('checkout')}
               </button>
             )}
           </div>

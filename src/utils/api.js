@@ -458,6 +458,10 @@ export const api = {
     },
   },
 
+  loyalty: {
+    account: async () => requestJson('/loyalty/account'),
+  },
+
   admin: {
     orders: {
       list: async (adminId) => {

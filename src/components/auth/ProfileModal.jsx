@@ -26,6 +26,7 @@ export function ProfileModal({ onClose, toast, onRepeatOrder }) {
   const toastRef = useRef(toast);
   const orderLoadErrorShown = useRef(false);
   const waitlistLoadErrorShown = useRef(false);
+  const loyaltyLoadErrorShown = useRef(false);
   const waitlistEntriesRef = useRef([]);
   const [vkClientId, setVkClientId] = useState('');
   const [proOpen, setProOpen] = useState(false);
@@ -39,6 +40,8 @@ export function ProfileModal({ onClose, toast, onRepeatOrder }) {
   const [waitlistLoading, setWaitlistLoading] = useState(false);
   const [waitlistActionId, setWaitlistActionId] = useState(null);
   const [orders, setOrders] = useState([]);
+  const [loyaltyAccount, setLoyaltyAccount] = useState(null);
+  const [loyaltyLoading, setLoyaltyLoading] = useState(false);
   const [historyTab, setHistoryTab] = useState('reservations');
   const [form, setForm] = useState({
     name: '',
@@ -156,6 +159,34 @@ export function ProfileModal({ onClose, toast, onRepeatOrder }) {
     };
     loadOrders();
     const intervalId = window.setInterval(loadOrders, 10000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(intervalId);
+    };
+  }, [user?.id, t]);
+
+  useEffect(() => {
+    if (!user?.id) return;
+    let cancelled = false;
+    const loadLoyaltyAccount = async () => {
+      try {
+        const account = await api.loyalty.account();
+        if (!cancelled) {
+          setLoyaltyAccount(account);
+          loyaltyLoadErrorShown.current = false;
+        }
+      } catch (error) {
+        if (!cancelled && !loyaltyLoadErrorShown.current) {
+          toastRef.current?.err?.(error.message || t('loyalty_account_error'));
+          loyaltyLoadErrorShown.current = true;
+        }
+      } finally {
+        if (!cancelled) setLoyaltyLoading(false);
+      }
+    };
+    setLoyaltyLoading(true);
+    loadLoyaltyAccount();
+    const intervalId = window.setInterval(loadLoyaltyAccount, 10000);
     return () => {
       cancelled = true;
       window.clearInterval(intervalId);
@@ -429,6 +460,9 @@ export function ProfileModal({ onClose, toast, onRepeatOrder }) {
                     <button type="button" className={`history-tab${historyTab === 'orders' ? ' on' : ''}`} onClick={() => setHistoryTab('orders')}>
                       <Icons.Menu /> {t('profile_my_orders')}
                     </button>
+                    <button type="button" className={`history-tab${historyTab === 'loyalty' ? ' on' : ''}`} onClick={() => setHistoryTab('loyalty')}>
+                      ✦ {t('loyalty_profile_tab')}
+                    </button>
                     <button type="button" className={`history-tab${historyTab === 'favorites' ? ' on' : ''}`} onClick={() => setHistoryTab('favorites')}>
                       ♥ Избранное {favDishes.length > 0 && <span style={{ marginLeft: 4, fontSize: 10, background: 'rgba(232,74,95,0.18)', color: '#e84a5f', borderRadius: 999, padding: '1px 6px' }}>{favDishes.length}</span>}
                     </button>
@@ -596,6 +630,57 @@ export function ProfileModal({ onClose, toast, onRepeatOrder }) {
                           );
                         })}
                       </div>
+                    )
+                  )}
+
+                  {historyTab === 'loyalty' && (
+                    loyaltyLoading && !loyaltyAccount ? (
+                      <div className="history-empty">{t('loading')}</div>
+                    ) : loyaltyAccount ? (
+                      <div className="history-list">
+                        <div className="history-item">
+                          <div className="history-item-top">
+                            <span className="history-item-date">{t('loyalty_profile_balance')}</span>
+                            <span className="history-item-total">{loyaltyAccount.points_balance} {t('loyalty_points')}</span>
+                          </div>
+                          <div className="history-item-meta" style={{ marginTop: 8 }}>
+                            {t('loyalty_profile_tier', {
+                              tier: t(`loyalty_tier_${loyaltyAccount.tier_key}`),
+                              percent: loyaltyAccount.earning_percent,
+                            })}
+                          </div>
+                          <div className="history-item-meta" style={{ marginTop: 5 }}>
+                            {t('loyalty_profile_spend', { amount: loyaltyAccount.lifetime_spend })}
+                          </div>
+                          {loyaltyAccount.next_tier_key && (
+                            <div className="history-item-meta" style={{ color: 'var(--gold)', marginTop: 5 }}>
+                              {t('loyalty_profile_next_tier', {
+                                amount: loyaltyAccount.amount_to_next_tier,
+                                tier: t(`loyalty_tier_${loyaltyAccount.next_tier_key}`),
+                              })}
+                            </div>
+                          )}
+                        </div>
+                        {loyaltyAccount.transactions.length === 0 ? (
+                          <div className="history-empty">{t('loyalty_profile_no_transactions')}</div>
+                        ) : loyaltyAccount.transactions.map((transaction) => (
+                          <div key={transaction.id} className="history-item">
+                            <div className="history-item-top">
+                              <span className="history-item-date">
+                                {new Date(transaction.created_at).toLocaleString()}
+                              </span>
+                              <span className="history-item-total" style={{ color: transaction.points > 0 ? 'var(--gold)' : 'var(--muted-strong)' }}>
+                                {transaction.points > 0 ? '+' : ''}{transaction.points} {t('loyalty_points')}
+                              </span>
+                            </div>
+                            <div className="history-item-meta" style={{ marginTop: 6 }}>
+                              {t(`loyalty_transaction_${transaction.kind}`)} · #{transaction.order_id}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <div className="history-empty">{t('loyalty_account_error')}</div>
                     )
                   )}
 

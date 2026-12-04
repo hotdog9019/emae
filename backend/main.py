@@ -12,6 +12,7 @@ import menu
 import events
 import orders
 import admin_orders
+import loyalty
 import reviews as reviews_module
 import uploads
 import ai
@@ -301,6 +302,16 @@ def migrate_legacy_orders_schema():
         if "estimated_ready_at" not in cols:
             db.execute(text("ALTER TABLE orders ADD COLUMN estimated_ready_at DATETIME"))
             changed = True
+        if "subtotal" not in cols:
+            db.execute(text("ALTER TABLE orders ADD COLUMN subtotal INTEGER NOT NULL DEFAULT 0"))
+            db.execute(text("UPDATE orders SET subtotal = COALESCE(total, 0)"))
+            changed = True
+        if "points_redeemed" not in cols:
+            db.execute(text("ALTER TABLE orders ADD COLUMN points_redeemed INTEGER NOT NULL DEFAULT 0"))
+            changed = True
+        if "points_awarded" not in cols:
+            db.execute(text("ALTER TABLE orders ADD COLUMN points_awarded INTEGER NOT NULL DEFAULT 0"))
+            changed = True
         if changed:
             db.commit()
     finally:
@@ -581,6 +592,7 @@ app.include_router(menu.router)
 app.include_router(events.router)
 app.include_router(orders.router)
 app.include_router(admin_orders.router)
+app.include_router(loyalty.router)
 app.include_router(reviews_module.router)
 app.include_router(uploads.router)
 app.include_router(contacts.router)

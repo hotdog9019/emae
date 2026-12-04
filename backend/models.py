@@ -200,6 +200,9 @@ class Order(Base):
     user_id = Column(Integer, ForeignKey("users.id"), nullable=True, index=True)
     items_json = Column(Text, nullable=False)
     total = Column(Integer, nullable=False, default=0)
+    subtotal = Column(Integer, nullable=False, default=0)
+    points_redeemed = Column(Integer, nullable=False, default=0)
+    points_awarded = Column(Integer, nullable=False, default=0)
     fulfillment = Column(String, nullable=True)  # delivery | pickup
     fulfillment_time = Column(String, nullable=True)  # datetime-local string
     restaurant_id = Column(Integer, nullable=True, index=True)
@@ -211,6 +214,23 @@ class Order(Base):
     created_at = Column(DateTime(timezone=True), nullable=True, server_default=func.now())
 
     user = relationship("User")
+
+
+class LoyaltyTransaction(Base):
+    __tablename__ = "loyalty_transactions"
+    __table_args__ = (
+        UniqueConstraint("order_id", "kind", name="uq_loyalty_order_kind"),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    order_id = Column(Integer, ForeignKey("orders.id"), nullable=False, index=True)
+    points = Column(Integer, nullable=False)
+    kind = Column(String, nullable=False)
+    created_at = Column(DateTime(timezone=True), nullable=True, server_default=func.now())
+
+    user = relationship("User")
+    order = relationship("Order")
 
 
 class Restaurant(Base):

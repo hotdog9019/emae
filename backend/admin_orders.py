@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 from database import get_db
 from models import Order, User
 from security import require_admin
+from loyalty import award_order_points, lifetime_spend, refund_order_points
 import json
 
 
@@ -33,6 +34,9 @@ def _payload(o: Order) -> dict:
         "user_id": o.user_id,
         "items": items,
         "total": o.total,
+        "subtotal": getattr(o, "subtotal", o.total),
+        "points_redeemed": getattr(o, "points_redeemed", 0),
+        "points_awarded": getattr(o, "points_awarded", 0),
         "fulfillment": o.fulfillment,
         "fulfillment_time": o.fulfillment_time,
         "restaurant_id": getattr(o, "restaurant_id", None),
@@ -75,7 +79,16 @@ def update_order(
     if not data:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="No order fields provided")
     if "status" in data and data["status"] is not None:
-        order.status = data["status"]
+        previous_status = order.status or "pending"
+        next_status = data["status"]
+        if previous_status in {"delivered", "cancelled"} and next_status != previous_status:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="A completed order cannot change status")
+        spend_before_order = lifetime_spend(db, order.user_id) if order.user_id and next_status == "delivered" and previous_status != "delivered" else 0
+        order.status = next_status
+        if next_status == "delivered" and previous_status != "delivered":
+            award_order_points(db, order, spend_before_order)
+        elif next_status == "cancelled" and previous_status != "cancelled":
+            refund_order_points(db, order)
         if order.status in {"delivered", "cancelled"}:
             order.estimated_ready_at = None
     if "estimated_minutes" in data:
