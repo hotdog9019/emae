@@ -1,29 +1,50 @@
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 from database import get_db
 from models import Reservation, User
 from schemas import ReservationCreate, ReservationResponse, ReservationUpdate
 from models import Table
+from security import get_current_user, require_admin
 import json
 
 router = APIRouter(prefix="/api/reservations", tags=["reservations"])
 
 
+@router.get("/availability")
+def get_table_availability(
+    restaurant_id: int,
+    date: str,
+    time: str,
+    db: Session = Depends(get_db),
+):
+    rows = db.query(Reservation).filter(
+        Reservation.restaurant_id == restaurant_id,
+        Reservation.date == date,
+        Reservation.time == time,
+    ).all()
+    occupied = {
+        int(table_id)
+        for reservation in rows
+        if not bool(reservation.is_cancelled)
+        for table_id in (reservation.table_ids or [])
+    }
+    return {"occupied_table_ids": sorted(occupied)}
+
+
 @router.post("/", response_model=ReservationResponse)
 def create_reservation(
     reservation: ReservationCreate,
-    user_id: int,
+    user_id: int | None = Query(None),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
     """Создать новое бронирование"""
     
     # Проверяем, существует ли пользователь
-    user = db.query(User).filter(User.id == user_id).first()
-    if not user:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Пользователь не найден"
-        )
+    if user_id is not None and user_id != current_user.id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Invalid user identity")
+    user = current_user
+    user_id = current_user.id
     
     # Table selection (supports PRO multi-table)
     table_ids = []
@@ -103,7 +124,11 @@ def create_reservation(
 
 
 @router.get("/{reservation_id}", response_model=ReservationResponse)
-def get_reservation(reservation_id: int, db: Session = Depends(get_db)):
+def get_reservation(
+    reservation_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
     """Получить информацию о бронировании"""
     reservation = db.query(Reservation).filter(
         Reservation.id == reservation_id
@@ -114,21 +139,23 @@ def get_reservation(reservation_id: int, db: Session = Depends(get_db)):
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Бронирование не найдено"
         )
-    
+    is_admin = getattr(getattr(current_user, "role", None), "name", None) == "admin"
+    if reservation.user_id != current_user.id and not is_admin:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Cannot access another user's reservation")
     return reservation
 
 
 @router.get("/user/{user_id}", response_model=list[ReservationResponse])
-def get_user_reservations(user_id: int, db: Session = Depends(get_db)):
+def get_user_reservations(
+    user_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
     """Получить все бронирования пользователя"""
     
     # Проверяем, существует ли пользователь
-    user = db.query(User).filter(User.id == user_id).first()
-    if not user:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Пользователь не найден"
-        )
+    if user_id != current_user.id and getattr(getattr(current_user, "role", None), "name", None) != "admin":
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Cannot access another user's reservations")
     
     reservations = db.query(Reservation).filter(
         Reservation.user_id == user_id
@@ -138,7 +165,10 @@ def get_user_reservations(user_id: int, db: Session = Depends(get_db)):
 
 
 @router.get("/", response_model=list[ReservationResponse])
-def get_all_reservations(db: Session = Depends(get_db)):
+def get_all_reservations(
+    current_admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
     """Получить все бронирования"""
     reservations = db.query(Reservation).all()
     return reservations
@@ -148,6 +178,7 @@ def get_all_reservations(db: Session = Depends(get_db)):
 def update_reservation(
     reservation_id: int,
     reservation_update: ReservationUpdate,
+    current_admin: User = Depends(require_admin),
     db: Session = Depends(get_db)
 ):
     """Обновить бронирование"""
@@ -175,7 +206,11 @@ def update_reservation(
 
 
 @router.delete("/{reservation_id}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_reservation(reservation_id: int, db: Session = Depends(get_db)):
+def delete_reservation(
+    reservation_id: int,
+    current_admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
     """Удалить бронирование"""
     
     db_reservation = db.query(Reservation).filter(
@@ -192,3 +227,23 @@ def delete_reservation(reservation_id: int, db: Session = Depends(get_db)):
     db.commit()
     
     return None
+
+
+@router.post("/{reservation_id}/cancel", response_model=ReservationResponse)
+def cancel_reservation(
+    reservation_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    reservation = db.query(Reservation).filter(Reservation.id == reservation_id).first()
+    if not reservation:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Бронирование не найдено")
+    is_admin = getattr(getattr(current_user, "role", None), "name", None) == "admin"
+    if reservation.user_id != current_user.id and not is_admin:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Cannot cancel another user's reservation")
+    if reservation.is_cancelled:
+        return reservation
+    reservation.is_cancelled = True
+    db.commit()
+    db.refresh(reservation)
+    return reservation

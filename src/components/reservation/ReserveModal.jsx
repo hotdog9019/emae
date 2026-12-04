@@ -96,26 +96,11 @@ export function ReserveModal({ onClose, toast, onReservationCreated }) {
   useEffect(() => {
     // определим занятые столики для выбранной даты/времени и ресторана
     if (!f.date || !f.time || !selectedRest) return setOccupied({});
-    api.reservations.getAll().then(list => {
+    api.reservations.availability(selectedRest, f.date, f.time).then(data => {
       const occ = {};
-      list.forEach(r => {
-        if (r && r.is_cancelled) return;
-        if (r.restaurant_id === selectedRest && r.date === f.date && r.time === f.time) {
-          let ids = [];
-          if (Array.isArray(r.table_ids)) ids = r.table_ids;
-          else if (typeof r.table_ids === 'string') {
-            try {
-              const parsed = JSON.parse(r.table_ids);
-              if (Array.isArray(parsed)) ids = parsed;
-            } catch {
-              // ignore
-            }
-          } else if (r.table_id) ids = [r.table_id];
-
-          ids.forEach((id) => {
-            if (id !== null && id !== undefined && id !== '') occ[id] = true;
-          });
-        }
+      const ids = Array.isArray(data?.occupied_table_ids) ? data.occupied_table_ids : [];
+      ids.forEach((id) => {
+        if (id !== null && id !== undefined && id !== '') occ[id] = true;
       });
       setOccupied(occ);
     }).catch(() => setOccupied({}));

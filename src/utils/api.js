@@ -1,6 +1,7 @@
 const API_BASE = (process.env.REACT_APP_API_BASE || '/api').replace(/\/+$/, '');
 
 const UI_LANG_KEY = 'ui_lang';
+let cachedCsrfToken = '';
 
 function getUiLang() {
   if (typeof window === 'undefined') return 'ru';
@@ -15,6 +16,35 @@ function getUiLang() {
 function tr(msgByLang) {
   const lang = getUiLang();
   return msgByLang?.[lang] || msgByLang?.ru || '';
+}
+
+async function getCsrfToken() {
+  if (typeof document === 'undefined') return '';
+  const entry = document.cookie.split('; ').find((part) => part.startsWith('emae_csrf='));
+  if (entry) {
+    cachedCsrfToken = decodeURIComponent(entry.slice('emae_csrf='.length));
+    return cachedCsrfToken;
+  }
+  if (cachedCsrfToken) return cachedCsrfToken;
+
+  let response;
+  try {
+    response = await fetch(`${API_BASE}/auth/csrf`, { credentials: 'include' });
+  } catch {
+    throw new Error(tr(ERR_UNREACHABLE));
+  }
+  let payload = null;
+  try {
+    payload = await response.json();
+  } catch {
+    payload = null;
+  }
+  if (!response.ok || !payload?.csrf_token) {
+    const detail = payload && (payload.detail || payload.message);
+    throw new Error(detail || response.statusText || 'Could not initialize request security');
+  }
+  cachedCsrfToken = payload.csrf_token;
+  return cachedCsrfToken;
 }
 
 const ERR_MIXED_CONTENT = {
@@ -33,10 +63,16 @@ async function requestJson(path, options = {}) {
   const { method = 'GET', body, headers = {} } = options;
   const init = {
     method,
+    credentials: 'include',
     headers: {
       ...headers,
     },
   };
+
+  if (method !== 'GET' && method !== 'HEAD') {
+    const csrfToken = await getCsrfToken();
+    if (csrfToken) init.headers['X-CSRF-Token'] = csrfToken;
+  }
 
   if (body !== undefined) {
     init.headers['Content-Type'] = 'application/json';
@@ -68,14 +104,19 @@ async function requestJson(path, options = {}) {
     throw new Error(detail);
   }
 
+  const updatedCsrfToken = res.headers.get('X-CSRF-Token');
+  if (updatedCsrfToken) cachedCsrfToken = updatedCsrfToken;
   return payload;
 }
 
 async function uploadForm(path, formData) {
+  const csrfToken = await getCsrfToken();
   let res;
   try {
     res = await fetch(`${API_BASE}${path}`, {
       method: 'POST',
+      credentials: 'include',
+      headers: csrfToken ? { 'X-CSRF-Token': csrfToken } : {},
       body: formData,
     });
   } catch {
@@ -94,11 +135,30 @@ async function uploadForm(path, formData) {
     throw new Error(detail);
   }
 
+  const updatedCsrfToken = res.headers.get('X-CSRF-Token');
+  if (updatedCsrfToken) cachedCsrfToken = updatedCsrfToken;
   return payload;
 }
 
 export const api = {
+  resolveAssetUrl: (path) => {
+    if (!path || /^https?:\/\//i.test(path)) return path;
+    if (typeof window === 'undefined') return path;
+    const origin = /^https?:\/\//i.test(API_BASE) ? new URL(API_BASE).origin : window.location.origin;
+    return new URL(path, origin).toString();
+  },
+
   auth: {
+    session: async () => requestJson('/auth/session'),
+
+    logout: async () => {
+      try {
+        return await requestJson('/auth/logout', { method: 'POST' });
+      } finally {
+        cachedCsrfToken = '';
+      }
+    },
+
     getPublicConfig: async () => {
       return requestJson('/auth/public-config');
     },
@@ -341,9 +401,36 @@ export const api = {
       return requestJson(`/reservations/user/${userId}`);
     },
 
+    cancel: async (reservationId) => {
+      return requestJson(`/reservations/${reservationId}/cancel`, { method: 'POST' });
+    },
+
     getAll: async () => {
       return requestJson('/reservations/');
     },
+
+    availability: async (restaurantId, date, time) => {
+      const params = new URLSearchParams({ restaurant_id: String(restaurantId), date, time });
+      return requestJson(`/reservations/availability?${params.toString()}`);
+    },
+  },
+
+  user: {
+    cart: {
+      get: async () => requestJson('/user/cart'),
+      save: async (items) => requestJson('/user/cart', { method: 'PUT', body: { items } }),
+    },
+    favorites: {
+      get: async () => requestJson('/user/favorites'),
+      save: async (items) => requestJson('/user/favorites', { method: 'PUT', body: { items } }),
+    },
+  },
+
+  contacts: {
+    create: async (payload) => requestJson('/contacts/', { method: 'POST', body: payload }),
+    listForAdmin: async (adminId) => requestJson(`/contacts/admin?admin_id=${encodeURIComponent(String(adminId || ''))}`),
+    markRead: async (adminId, messageId) => requestJson(`/contacts/admin/${messageId}/read?admin_id=${encodeURIComponent(String(adminId || ''))}`, { method: 'PUT' }),
+    remove: async (adminId, messageId) => requestJson(`/contacts/admin/${messageId}?admin_id=${encodeURIComponent(String(adminId || ''))}`, { method: 'DELETE' }),
   },
 
   orders: {

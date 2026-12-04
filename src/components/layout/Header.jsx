@@ -4,7 +4,7 @@ import { useAuth } from '../../hooks/useAuth';
 import { useI18n } from '../../hooks/useI18n';
 import logoUrl from './logo.png';
 
-export function Header({ scrolled, page, setPage, setModal, setCartOpen, cartCount, onOpenProfile }) {
+export function Header({ scrolled, page, setPage, setModal, setCartOpen, cartCount, onOpenProfile, toast }) {
   const { user, logout } = useAuth();
   const { lang, setLang, theme, setTheme, t } = useI18n();
   const [showProfile, setShowProfile] = useState(false);
@@ -249,9 +249,13 @@ export function Header({ scrolled, page, setPage, setModal, setCartOpen, cartCou
                   type="button"
                   role="menuitem"
                   className="user-pop-btn danger"
-                  onClick={() => {
-                    logout();
-                    setShowProfile(false);
+                  onClick={async () => {
+                    try {
+                      await logout();
+                      setShowProfile(false);
+                    } catch (error) {
+                      toast?.err?.(error.message || 'Не удалось завершить сессию');
+                    }
                   }}
                 >
                   {t('logout')}

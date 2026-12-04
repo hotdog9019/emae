@@ -1,31 +1,40 @@
 import React, { createContext, useState, useCallback, useEffect } from 'react';
+import { api } from '../utils/api';
 
 export const AuthContext = createContext();
 
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(null);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
 
-  // Загружаем пользователя из localStorage при монтировании
   useEffect(() => {
-    const saved = localStorage.getItem('user');
-    if (saved) {
-      try {
-        setUser(JSON.parse(saved));
-      } catch (e) {
-        localStorage.removeItem('user');
-      }
-    }
+    let cancelled = false;
+    localStorage.removeItem('user');
+    api.auth.session()
+      .then((sessionUser) => {
+        if (!cancelled) setUser(sessionUser);
+      })
+      .catch((error) => {
+        if (!cancelled && error.message !== 'Authentication required') {
+          console.error('Unable to restore the authentication session:', error);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => { cancelled = true; };
   }, []);
 
   const login = useCallback((userData) => {
     setUser(userData);
-    localStorage.setItem('user', JSON.stringify(userData));
   }, []);
 
-  const logout = useCallback(() => {
-    setUser(null);
-    localStorage.removeItem('user');
+  const logout = useCallback(async () => {
+    try {
+      await api.auth.logout();
+    } finally {
+      setUser(null);
+    }
   }, []);
 
   return (

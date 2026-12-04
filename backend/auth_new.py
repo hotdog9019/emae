@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from sqlalchemy.orm import Session
 from sqlalchemy import func as sa_func
 from database import get_db
@@ -17,6 +17,15 @@ from email.message import EmailMessage
 from datetime import datetime, timedelta, timezone
 from urllib import request as urlrequest
 from urllib.parse import urlencode
+from security import (
+    CSRF_COOKIE,
+    clear_session_cookies,
+    get_current_user,
+    new_csrf_token,
+    set_csrf_cookie,
+    set_session_cookies,
+    valid_csrf_token,
+)
 
 router = APIRouter(prefix="/api/auth", tags=["authentication"])
 
@@ -473,8 +482,29 @@ def auth_public_config():
     }
 
 
+@router.get("/csrf")
+def auth_csrf(request: Request, response: Response):
+    token = request.cookies.get(CSRF_COOKIE)
+    if not valid_csrf_token(token, token):
+        token = new_csrf_token()
+    set_csrf_cookie(response, token)
+    response.headers["X-CSRF-Token"] = token
+    return {"csrf_token": token}
+
+
+@router.get("/session")
+def auth_session(current_user: User = Depends(get_current_user)):
+    return _public_user_payload(current_user, "Session active")
+
+
+@router.post("/logout")
+def auth_logout(response: Response):
+    clear_session_cookies(response)
+    return {"message": "Logged out"}
+
+
 @router.post("/register", response_model=UserResponse)
-def register(payload: RegisterPayload, db: Session = Depends(get_db)):
+def register(payload: RegisterPayload, response: Response, db: Session = Depends(get_db)):
     existing = _find_user_for_login(db, payload.name)
     if existing:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="User already exists")
@@ -489,19 +519,23 @@ def register(payload: RegisterPayload, db: Session = Depends(get_db)):
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Default role not found")
 
     user = _create_user_if_needed(db, _build_local_payload(db, payload.name, payload.password, 1, payload.email))
+    set_session_cookies(response, user)
     return _public_user_payload(user, "Registration successful")
 
 
 @router.post("/login")
-def login(payload: LoginPayload, db: Session = Depends(get_db)):
+def login(payload: LoginPayload, response: Response, db: Session = Depends(get_db)):
     user = _find_user_for_login(db, payload.name)
     if not user or not _verify_user_password(user, payload.password):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid credentials")
+    if not bool(getattr(user, "is_active", True)):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="User is not active")
+    set_session_cookies(response, user)
     return _public_user_payload(user, "Login successful")
 
 
 @router.post("/google/callback")
-def google_callback(payload: GoogleAuthCode, db: Session = Depends(get_db)):
+def google_callback(payload: GoogleAuthCode, response: Response, db: Session = Depends(get_db)):
     token_data = _exchange_google_code(payload.code)
     access_token = token_data.get("access_token")
     if not access_token:
@@ -514,11 +548,12 @@ def google_callback(payload: GoogleAuthCode, db: Session = Depends(get_db)):
     user = _find_google_user(db, email=email, username=username)
     if not user:
         user = _create_user_if_needed(db, _build_google_payload(db, email, username, display_name))
+    set_session_cookies(response, user)
     return _public_user_payload(user, "Google login successful")
 
 
 @router.post("/telegram/callback")
-def telegram_callback(payload: TelegramAuthPayload, db: Session = Depends(get_db)):
+def telegram_callback(payload: TelegramAuthPayload, response: Response, db: Session = Depends(get_db)):
     _verify_telegram_auth(payload)
     cols = _user_columns()
     user = None
@@ -528,11 +563,12 @@ def telegram_callback(payload: TelegramAuthPayload, db: Session = Depends(get_db
         user = db.query(User).filter(User.username == payload.username).first()
     if not user:
         user = _create_user_if_needed(db, _build_telegram_payload(db, payload))
+    set_session_cookies(response, user)
     return _public_user_payload(user, "Telegram login successful")
 
 
 @router.post("/vk/callback")
-def vk_callback(payload: VkAuthCode, db: Session = Depends(get_db)):
+def vk_callback(payload: VkAuthCode, response: Response, db: Session = Depends(get_db)):
     token = _exchange_vk_code(payload.code, payload.redirect_uri)
     access_token = token.get("access_token")
     vk_user_id = str(token.get("user_id", ""))
@@ -548,11 +584,12 @@ def vk_callback(payload: VkAuthCode, db: Session = Depends(get_db)):
         user = db.query(User).filter(User.email == email).first()
     if not user:
         user = _create_user_if_needed(db, _build_vk_payload(db, vk_user, email))
+    set_session_cookies(response, user)
     return _public_user_payload(user, "VK login successful")
 
 
 @router.post("/vkid/login")
-def vkid_login(payload: VkIdLoginPayload, db: Session = Depends(get_db)):
+def vkid_login(payload: VkIdLoginPayload, response: Response, db: Session = Depends(get_db)):
     access_token = (payload.access_token or "").strip()
     vk_user_id = str(payload.user_id or "").strip()
     if not access_token or not vk_user_id:
@@ -567,12 +604,15 @@ def vkid_login(payload: VkIdLoginPayload, db: Session = Depends(get_db)):
         user = db.query(User).filter(User.email == str(payload.email)).first()
     if not user:
         user = _create_user_if_needed(db, _build_vk_payload(db, vk_user, str(payload.email) if payload.email else None))
+    set_session_cookies(response, user)
     return _public_user_payload(user, "VKID login successful")
 
 
 @router.post("/telegram/link")
-def link_telegram(payload: LinkTelegramPayload, db: Session = Depends(get_db)):
+def link_telegram(payload: LinkTelegramPayload, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     _verify_telegram_auth(payload)
+    if payload.user_id != current_user.id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Cannot link an account for another user")
     user = db.query(User).filter(User.id == payload.user_id).first()
     if not user:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
@@ -594,7 +634,9 @@ def link_telegram(payload: LinkTelegramPayload, db: Session = Depends(get_db)):
 
 
 @router.post("/vk/link")
-def link_vk(payload: LinkVkPayload, db: Session = Depends(get_db)):
+def link_vk(payload: LinkVkPayload, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    if payload.user_id != current_user.id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Cannot link an account for another user")
     user = db.query(User).filter(User.id == payload.user_id).first()
     if not user:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
@@ -626,7 +668,9 @@ def link_vk(payload: LinkVkPayload, db: Session = Depends(get_db)):
 
 
 @router.post("/email/send-code")
-def send_email_code(payload: EmailCodeRequest, db: Session = Depends(get_db)):
+def send_email_code(payload: EmailCodeRequest, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    if payload.user_id != current_user.id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Cannot verify email for another user")
     user = db.query(User).filter(User.id == payload.user_id).first()
     if not user:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
@@ -647,7 +691,9 @@ def send_email_code(payload: EmailCodeRequest, db: Session = Depends(get_db)):
 
 
 @router.post("/email/confirm")
-def confirm_email_code(payload: EmailCodeConfirm, db: Session = Depends(get_db)):
+def confirm_email_code(payload: EmailCodeConfirm, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    if payload.user_id != current_user.id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Cannot verify email for another user")
     now = datetime.now(tz=timezone.utc)
     rec = (
         db.query(EmailVerificationCode)
@@ -725,7 +771,18 @@ def update_user_profile(user_id: int, profile: UserProfileUpdate, db: Session = 
 
 
 @router.post("/users/{user_id}/pro")
-def update_pro_status(user_id: int, payload: ProStatusUpdate, db: Session = Depends(get_db)):
+def update_pro_status(user_id: int, payload: ProStatusUpdate, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    is_admin = getattr(getattr(current_user, "role", None), "name", None) == "admin"
+    demo_setting = os.getenv("ALLOW_DEMO_PRO_ACTIVATION")
+    demo_enabled = (
+        demo_setting.strip().lower() in {"1", "true", "yes", "on"}
+        if demo_setting is not None
+        else (os.getenv("APP_ENV") or "").strip().lower() != "production"
+    )
+    if current_user.id != user_id and not is_admin:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Cannot update another user's PRO status")
+    if current_user.id == user_id and not is_admin and not demo_enabled:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="PRO status is managed by the restaurant")
     user = db.query(User).filter(User.id == user_id).first()
     if not user:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")

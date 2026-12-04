@@ -207,7 +207,7 @@ export function AdminModal({ onClose, toast }) {
   // Menu items loaded from API for hero picker
   const [heroMenuItems, setHeroMenuItems] = useState(MENU);
 
-  // Contact messages (from contacts page form, stored in localStorage)
+  // Contact messages stored in the backend.
   const [contactMessages, setContactMessages] = useState([]);
   const [selectedContactMsg, setSelectedContactMsg] = useState(null);
 
@@ -219,35 +219,33 @@ export function AdminModal({ onClose, toast }) {
 
   const adminId = user?.id;
 
-  const loadContactMessages = () => {
+  const loadContactMessages = async () => {
     try {
-      const raw = localStorage.getItem('contact_messages');
-      const list = raw ? JSON.parse(raw) : [];
+      const list = await api.contacts.listForAdmin(adminId);
       setContactMessages(Array.isArray(list) ? list : []);
-    } catch {
-      setContactMessages([]);
+    } catch (error) {
+      toast?.err?.(error.message || 'Не удалось загрузить сообщения');
     }
   };
 
-  const markContactRead = (id) => {
+  const markContactRead = async (id) => {
     try {
-      const raw = localStorage.getItem('contact_messages');
-      const list = raw ? JSON.parse(raw) : [];
-      const updated = list.map(m => m.id === id ? { ...m, read: true } : m);
-      localStorage.setItem('contact_messages', JSON.stringify(updated));
-      setContactMessages(updated);
-    } catch { /* ignore */ }
+      const updated = await api.contacts.markRead(adminId, id);
+      setContactMessages((current) => current.map((message) => message.id === id ? updated : message));
+      setSelectedContactMsg((current) => current?.id === id ? updated : current);
+    } catch (error) {
+      toast?.err?.(error.message || 'Не удалось обновить сообщение');
+    }
   };
 
-  const deleteContactMsg = (id) => {
+  const deleteContactMsg = async (id) => {
     try {
-      const raw = localStorage.getItem('contact_messages');
-      const list = raw ? JSON.parse(raw) : [];
-      const updated = list.filter(m => m.id !== id);
-      localStorage.setItem('contact_messages', JSON.stringify(updated));
-      setContactMessages(updated);
+      await api.contacts.remove(adminId, id);
+      setContactMessages((current) => current.filter((message) => message.id !== id));
       if (selectedContactMsg?.id === id) setSelectedContactMsg(null);
-    } catch { /* ignore */ }
+    } catch (error) {
+      toast?.err?.(error.message || 'Не удалось удалить сообщение');
+    }
   };
 
   const saveTranslations = () => {

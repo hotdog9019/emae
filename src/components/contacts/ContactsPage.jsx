@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Icons } from '../icons/Icons';
 import { CONTACT_INFO } from '../../data/constants';
 import { useI18n } from '../../hooks/useI18n';
+import { api } from '../../utils/api';
 
 export function ContactsPage({ toast }) {
   const { t } = useI18n();
@@ -27,16 +28,15 @@ export function ContactsPage({ toast }) {
       return;
     }
     setSending(true);
-    await new Promise(r => setTimeout(r, 800));
-    // Save to localStorage for admin to review
     try {
-      const prev = JSON.parse(localStorage.getItem('contact_messages') || '[]');
-      const entry = { id: Date.now(), date: new Date().toISOString(), name: form.name, phone: form.phone, message: form.message, read: false };
-      localStorage.setItem('contact_messages', JSON.stringify([entry, ...(Array.isArray(prev) ? prev : [])].slice(0, 200)));
-    } catch { /* ignore */ }
-    setSending(false);
-    toast.ok(t('toast_contacts_sent'));
-    setForm({ name: "", phone: "", message: "" });
+      await api.contacts.create(form);
+      toast.ok(t('toast_contacts_sent'));
+      setForm({ name: "", phone: "", message: "" });
+    } catch (error) {
+      toast.err(error.message || t('toast_contacts_send_error'));
+    } finally {
+      setSending(false);
+    }
   };
 
   // Функция для открытия карты (в реальном проекте можно использовать Яндекс/Google Maps)

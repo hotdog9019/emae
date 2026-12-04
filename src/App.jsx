@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { STYLES } from './styles/globalStyles';
 import { useToast } from './hooks/useToast';
 import { AuthProvider, useAuth } from './hooks/useAuth';
@@ -24,6 +24,25 @@ import { Icons } from './components/icons/Icons';
 import { useI18n } from './hooks/useI18n';
 
 const AUTH_RETURN_TO_KEY = 'auth_return_to';
+const GUEST_CART_KEY = 'guest_cart_v1';
+
+function readGuestCart() {
+  try {
+    const raw = window.localStorage.getItem(GUEST_CART_KEY);
+    const value = raw ? JSON.parse(raw) : [];
+    return Array.isArray(value) ? value : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeGuestCart(items) {
+  try {
+    window.localStorage.setItem(GUEST_CART_KEY, JSON.stringify(items));
+  } catch (error) {
+    window.dispatchEvent(new CustomEvent('app:toast-error', { detail: error.message }));
+  }
+}
 
 function normalizePathname(pathname) {
   const raw = (pathname || '/').trim();
@@ -53,16 +72,20 @@ function pathForPage(page) {
 }
 
 function AppContent() {
-  const { user, login } = useAuth();
+  const { user, login, loading: authLoading } = useAuth();
   const { t } = useI18n();
   const [page, setPage] = useState(() => pageForPath(window.location.pathname));
   const [modal, setModal] = useState(null);
-  const [cart, setCart] = useState([]);
+  const [cart, setCart] = useState(readGuestCart);
+  const cartRef = useRef(cart);
+  const cartSaveQueue = useRef(Promise.resolve());
+  const [cartReadyFor, setCartReadyFor] = useState(null);
   const [cartOpen, setCartOpen] = useState(false);
   const [reservation, setReservation] = useState(null);
   const [reservationVersion, setReservationVersion] = useState(0);
   const [scrolled, setScrolled] = useState(false);
   const toast = useToast();
+  const showToastError = toast.err;
 
   const closeOverlay = useCallback(() => {
     const next = { page, modal: null, cartOpen: false };
@@ -107,6 +130,76 @@ function AppContent() {
     document.head.appendChild(el);
     return () => document.head.removeChild(el);
   }, []);
+
+  useEffect(() => {
+    const handleAppError = (event) => {
+      if (event.detail) showToastError(String(event.detail));
+    };
+    window.addEventListener('app:toast-error', handleAppError);
+    return () => window.removeEventListener('app:toast-error', handleAppError);
+  }, [showToastError]);
+
+  useEffect(() => {
+    cartRef.current = cart;
+  }, [cart]);
+
+  useEffect(() => {
+    if (authLoading) return;
+    if (!user?.id) {
+      writeGuestCart(cartRef.current);
+      setCartReadyFor('guest');
+      return;
+    }
+
+    let cancelled = false;
+    setCartReadyFor(null);
+    api.user.cart.get()
+      .then(async (serverItems) => {
+        if (cancelled) return;
+        const merged = new Map();
+        const addItems = (items) => {
+          if (!Array.isArray(items)) return;
+          items.forEach((item) => {
+            const id = Number(item?.id);
+            const qty = Math.max(0, Math.min(99, Number(item?.qty) || 0));
+            if (!Number.isFinite(id) || id <= 0 || qty <= 0) return;
+            const previous = merged.get(id);
+            merged.set(id, previous
+              ? { ...previous, ...item, qty: Math.max(previous.qty, qty) }
+              : { ...item, id, qty });
+          });
+        };
+        addItems(serverItems);
+        addItems(cartRef.current);
+        const next = Array.from(merged.values());
+        const persistedItems = await api.user.cart.save(next.map((item) => ({ id: item.id, qty: item.qty })));
+        setCart(Array.isArray(persistedItems) ? persistedItems : next);
+        writeGuestCart([]);
+        setCartReadyFor(String(user.id));
+      })
+      .catch((error) => {
+        if (!cancelled) showToastError(error.message || 'Не удалось загрузить корзину');
+      });
+    return () => { cancelled = true; };
+  }, [authLoading, user?.id, showToastError]);
+
+  useEffect(() => {
+    const target = user?.id ? String(user.id) : 'guest';
+    if (cartReadyFor !== target) return undefined;
+    if (target === 'guest') {
+      writeGuestCart(cart);
+      return undefined;
+    }
+    const timer = window.setTimeout(() => {
+      const items = cart.map((item) => ({ id: item.id, qty: item.qty }));
+      cartSaveQueue.current = cartSaveQueue.current
+        .catch(() => undefined)
+        .then(() => api.user.cart.save(items));
+      cartSaveQueue.current
+        .catch((error) => showToastError(error.message || 'Не удалось сохранить корзину'));
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [cart, cartReadyFor, user?.id, showToastError]);
 
   useEffect(() => {
     const handleSocialCallback = async () => {
@@ -275,13 +368,13 @@ function AppContent() {
         merged.discount_percent = ex.discount_percent;
       }
 
-      return c.map((i) => (i.id === dish.id ? { ...merged, qty: i.qty + 1 } : i));
+      return c.map((i) => (i.id === dish.id ? { ...merged, qty: Math.min(99, i.qty + 1) } : i));
     });
   }, []);
 
   const setQty = (id, delta) => setCart((c) => c.flatMap((i) => {
     if (i.id !== id) return [i];
-    const nextQty = (Number(i.qty) || 0) + (Number(delta) || 0);
+    const nextQty = Math.min(99, (Number(i.qty) || 0) + (Number(delta) || 0));
     return nextQty <= 0 ? [] : [{ ...i, qty: nextQty }];
   }));
   const removeItem = (id) => setCart((c) => c.filter((i) => i.id !== id));
@@ -290,6 +383,7 @@ function AppContent() {
   return (
     <>
       <Header
+        toast={toast}
         scrolled={scrolled}
         page={page}
         setPage={navigatePage}

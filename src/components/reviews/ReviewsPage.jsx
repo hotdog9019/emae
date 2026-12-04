@@ -4,25 +4,6 @@ import { useI18n } from '../../hooks/useI18n';
 import { useAuth } from '../../hooks/useAuth';
 import { api } from '../../utils/api';
 
-const REVIEW_PHOTOS_KEY = 'review_local_photos';
-
-function getLocalPhoto(reviewId) {
-  try {
-    const raw = localStorage.getItem(REVIEW_PHOTOS_KEY);
-    const map = raw ? JSON.parse(raw) : {};
-    return map[String(reviewId)] || null;
-  } catch { return null; }
-}
-
-function saveLocalPhoto(reviewId, dataUrl) {
-  try {
-    const raw = localStorage.getItem(REVIEW_PHOTOS_KEY);
-    const map = raw ? JSON.parse(raw) : {};
-    map[String(reviewId)] = dataUrl;
-    localStorage.setItem(REVIEW_PHOTOS_KEY, JSON.stringify(map));
-  } catch { /* ignore */ }
-}
-
 function Stars({ rating, onSet }) {
   return (
     <div style={{ display: 'flex', gap: 4, cursor: onSet ? 'pointer' : 'default' }}>
@@ -45,8 +26,7 @@ function Stars({ rating, onSet }) {
 }
 
 function ReviewCard({ review, t }) {
-  const localPhoto = getLocalPhoto(review.id);
-  const photo = review.photo_url || localPhoto;
+  const photo = review.photo_url ? api.resolveAssetUrl(review.photo_url) : null;
   return (
     <div className="review-card rv-full">
       {photo && (
@@ -113,7 +93,15 @@ export function ReviewsPage({ toast }) {
   }, [submitted]);
 
   const handlePhotoChange = (file) => {
-    if (!file || !file.type.startsWith('image/')) return;
+    if (!file) return;
+    if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
+      toast?.err(t('review_photo_format_error'));
+      return;
+    }
+    if (file.size > 3 * 1024 * 1024) {
+      toast?.err(t('review_photo_size_error'));
+      return;
+    }
     const reader = new FileReader();
     reader.onload = (e) => setPhotoPreview(e.target.result);
     reader.readAsDataURL(file);
@@ -123,14 +111,15 @@ export function ReviewsPage({ toast }) {
     if (!text.trim()) return;
     setSubmitting(true);
     try {
-      const created = await api.reviews.create(
-        { author_name: author.trim() || t('guest'), rating, text: text.trim() },
+      await api.reviews.create(
+        {
+          author_name: author.trim() || t('guest'),
+          rating,
+          text: text.trim(),
+          photo_data: photoPreview || undefined,
+        },
         user?.id || null
       );
-      // Save photo locally keyed by returned review ID
-      if (photoPreview && created?.id) {
-        saveLocalPhoto(created.id, photoPreview);
-      }
       setSubmitted(s => !s); // trigger reload
       setShowForm(false);
       setText('');
