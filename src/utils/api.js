@@ -318,6 +318,14 @@ export const api = {
       return requestJson('/menu/cats');
     },
 
+    recommendations: async (budget = null, cartIds = []) => {
+      const params = new URLSearchParams();
+      if (budget) params.set('budget', String(budget));
+      if (cartIds.length) params.set('cart_ids', cartIds.join(','));
+      const query = params.toString();
+      return requestJson(`/menu/recommendations${query ? `?${query}` : ''}`);
+    },
+
     adminList: async (adminId) => {
       return requestJson(`/menu/items?include_inactive=1&admin_id=${encodeURIComponent(String(adminId || ''))}`);
     },
@@ -413,6 +421,11 @@ export const api = {
       const params = new URLSearchParams({ restaurant_id: String(restaurantId), date, time });
       return requestJson(`/reservations/availability?${params.toString()}`);
     },
+
+    joinWaitlist: async (payload) => requestJson('/reservations/waitlist', { method: 'POST', body: payload }),
+    myWaitlist: async () => requestJson('/reservations/waitlist/mine'),
+    cancelWaitlist: async (entryId) => requestJson(`/reservations/waitlist/${entryId}`, { method: 'DELETE' }),
+    bookWaitlistOffer: async (entryId) => requestJson(`/reservations/waitlist/${entryId}/book`, { method: 'POST' }),
   },
 
   user: {
@@ -434,6 +447,8 @@ export const api = {
   },
 
   orders: {
+    mine: async () => requestJson('/orders/mine'),
+
     create: async (userId, payload) => {
       const qp = userId ? `?user_id=${encodeURIComponent(String(userId))}` : '';
       return requestJson(`/orders${qp}`, {
@@ -447,6 +462,12 @@ export const api = {
     orders: {
       list: async (adminId) => {
         return requestJson(`/admin/orders/?admin_id=${encodeURIComponent(String(adminId || ''))}`);
+      },
+      update: async (adminId, orderId, payload) => {
+        return requestJson(`/admin/orders/${orderId}?admin_id=${encodeURIComponent(String(adminId || ''))}`, {
+          method: 'PUT',
+          body: payload,
+        });
       },
     },
     reservations: {

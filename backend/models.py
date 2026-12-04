@@ -172,6 +172,27 @@ class Reservation(Base):
         return []
 
 
+class ReservationWaitlist(Base):
+    __tablename__ = "reservation_waitlist"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    restaurant_id = Column(Integer, ForeignKey("restaurants.id"), nullable=False, index=True)
+    date = Column(String, nullable=False)
+    time = Column(String, nullable=False)
+    guests = Column(Integer, nullable=False)
+    phone = Column(String, nullable=False)
+    email = Column(String, nullable=True)
+    status = Column(String, nullable=False, default="waiting", index=True)
+    offered_table_id = Column(Integer, ForeignKey("tables.id"), nullable=True)
+    notified_at = Column(DateTime(timezone=True), nullable=True)
+    created_at = Column(DateTime(timezone=True), nullable=True, server_default=func.now())
+
+    user = relationship("User")
+    restaurant = relationship("Restaurant")
+    offered_table = relationship("Table")
+
+
 class Order(Base):
     __tablename__ = "orders"
 
@@ -185,6 +206,8 @@ class Order(Base):
     address = Column(String, nullable=True)
     payment = Column(String, nullable=True)
     comment = Column(Text, nullable=True)
+    status = Column(String, nullable=False, default="pending")
+    estimated_ready_at = Column(DateTime(timezone=True), nullable=True)
     created_at = Column(DateTime(timezone=True), nullable=True, server_default=func.now())
 
     user = relationship("User")

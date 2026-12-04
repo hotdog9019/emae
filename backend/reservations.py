@@ -1,14 +1,274 @@
+from datetime import datetime, timedelta, timezone
+
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 from database import get_db
-from models import Reservation, User
+from models import Reservation, ReservationWaitlist, Restaurant, Table, User
 from schemas import ReservationCreate, ReservationResponse, ReservationUpdate
-from models import Table
 from security import get_current_user, require_admin
 import json
 
 router = APIRouter(prefix="/api/reservations", tags=["reservations"])
 
+WAITLIST_OFFER_MINUTES = 15
+
+
+class WaitlistCreate(BaseModel):
+    restaurant_id: int
+    date: str = Field(min_length=10, max_length=10)
+    time: str = Field(min_length=5, max_length=5)
+    guests: int = Field(ge=1, le=20)
+    phone: str = Field(min_length=7, max_length=40)
+    email: str | None = Field(default=None, max_length=254)
+
+
+def _available_tables(db: Session, restaurant_id: int, date: str, time: str) -> list[Table]:
+    reservations = db.query(Reservation).filter(
+        Reservation.restaurant_id == restaurant_id,
+        Reservation.date == date,
+        Reservation.time == time,
+        Reservation.is_cancelled.is_(False),
+    ).all()
+    occupied = {
+        int(table_id)
+        for reservation in reservations
+        for table_id in (reservation.table_ids or [])
+    }
+    return [
+        table
+        for table in db.query(Table)
+        .filter(Table.restaurant_id == restaurant_id, Table.is_blocked.is_(False))
+        .order_by(Table.seats, Table.id)
+        .all()
+        if table.id not in occupied
+    ]
+
+
+def _waitlist_payload(entry: ReservationWaitlist) -> dict:
+    return {
+        "id": entry.id,
+        "restaurant_id": entry.restaurant_id,
+        "restaurant_address": entry.restaurant.address if entry.restaurant else "",
+        "date": entry.date,
+        "time": entry.time,
+        "guests": entry.guests,
+        "status": entry.status,
+        "offered_table_id": entry.offered_table_id,
+        "notified_at": entry.notified_at,
+        "created_at": entry.created_at,
+    }
+
+
+def refresh_waitlist_offers(
+    db: Session,
+    restaurant_id: int | None = None,
+    date: str | None = None,
+    time: str | None = None,
+) -> None:
+    now = datetime.now(timezone.utc)
+    query = db.query(ReservationWaitlist).filter(
+        ReservationWaitlist.status.in_(("waiting", "available"))
+    )
+    if restaurant_id is not None:
+        query = query.filter(ReservationWaitlist.restaurant_id == restaurant_id)
+    if date is not None:
+        query = query.filter(ReservationWaitlist.date == date)
+    if time is not None:
+        query = query.filter(ReservationWaitlist.time == time)
+    entries = query.order_by(ReservationWaitlist.created_at, ReservationWaitlist.id).all()
+    changed = False
+
+    for entry in entries:
+        if (
+            entry.status == "available"
+            and entry.notified_at
+            and (
+                entry.notified_at.replace(tzinfo=timezone.utc)
+                if entry.notified_at.tzinfo is None
+                else entry.notified_at
+            ) <= now - timedelta(minutes=WAITLIST_OFFER_MINUTES)
+        ):
+            entry.status = "expired"
+            entry.offered_table_id = None
+            changed = True
+
+    groups = {
+        (entry.restaurant_id, entry.date, entry.time)
+        for entry in entries
+        if entry.status in {"waiting", "available"}
+    }
+    for group_restaurant_id, group_date, group_time in groups:
+        tables = _available_tables(db, group_restaurant_id, group_date, group_time)
+        free_table_ids = {table.id for table in tables}
+        for entry in entries:
+            if (
+                entry.restaurant_id == group_restaurant_id
+                and entry.date == group_date
+                and entry.time == group_time
+                and entry.status == "available"
+                and entry.offered_table_id not in free_table_ids
+            ):
+                entry.status = "waiting"
+                entry.offered_table_id = None
+                entry.notified_at = None
+                changed = True
+        assigned = {
+            entry.offered_table_id
+            for entry in entries
+            if entry.restaurant_id == group_restaurant_id
+            and entry.date == group_date
+            and entry.time == group_time
+            and entry.status == "available"
+            and entry.offered_table_id is not None
+        }
+        for entry in entries:
+            if (
+                entry.restaurant_id != group_restaurant_id
+                or entry.date != group_date
+                or entry.time != group_time
+                or entry.status != "waiting"
+            ):
+                continue
+            table = next(
+                (candidate for candidate in tables if candidate.seats >= entry.guests and candidate.id not in assigned),
+                None,
+            )
+            if table:
+                entry.status = "available"
+                entry.offered_table_id = table.id
+                entry.notified_at = now
+                assigned.add(table.id)
+                changed = True
+
+    if changed:
+        db.commit()
+
+
+@router.post("/waitlist")
+def join_waitlist(
+    payload: WaitlistCreate,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    try:
+        requested_date = datetime.strptime(payload.date, "%Y-%m-%d").date()
+        datetime.strptime(payload.time, "%H:%M")
+    except ValueError:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid reservation date or time")
+    if requested_date < datetime.utcnow().date():
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Reservation date cannot be in the past")
+    if not db.query(Restaurant).filter(Restaurant.id == payload.restaurant_id).first():
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Restaurant not found")
+    if any(table.seats >= payload.guests for table in _available_tables(db, payload.restaurant_id, payload.date, payload.time)):
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Tables are available; create a reservation")
+
+    existing = db.query(ReservationWaitlist).filter(
+        ReservationWaitlist.user_id == current_user.id,
+        ReservationWaitlist.restaurant_id == payload.restaurant_id,
+        ReservationWaitlist.date == payload.date,
+        ReservationWaitlist.time == payload.time,
+        ReservationWaitlist.status.in_(("waiting", "available")),
+    ).first()
+    if existing:
+        return _waitlist_payload(existing)
+
+    entry = ReservationWaitlist(
+        user_id=current_user.id,
+        restaurant_id=payload.restaurant_id,
+        date=payload.date,
+        time=payload.time,
+        guests=payload.guests,
+        phone=payload.phone.strip(),
+        email=(payload.email or current_user.email or "").strip() or None,
+        status="waiting",
+    )
+    db.add(entry)
+    db.commit()
+    db.refresh(entry)
+    return _waitlist_payload(entry)
+
+
+@router.get("/waitlist/mine")
+def list_my_waitlist(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    refresh_waitlist_offers(db)
+    entries = (
+        db.query(ReservationWaitlist)
+        .filter(ReservationWaitlist.user_id == current_user.id)
+        .order_by(ReservationWaitlist.created_at.desc(), ReservationWaitlist.id.desc())
+        .all()
+    )
+    return [_waitlist_payload(entry) for entry in entries]
+
+
+@router.delete("/waitlist/{entry_id}")
+def leave_waitlist(
+    entry_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    entry = db.query(ReservationWaitlist).filter(
+        ReservationWaitlist.id == entry_id,
+        ReservationWaitlist.user_id == current_user.id,
+    ).first()
+    if not entry:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Waitlist entry not found")
+    if entry.status != "booked":
+        entry.status = "cancelled"
+        entry.offered_table_id = None
+        entry.notified_at = None
+        db.commit()
+    return {"ok": True}
+
+
+@router.post("/waitlist/{entry_id}/book")
+def book_waitlist_offer(
+    entry_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    refresh_waitlist_offers(db)
+    entry = db.query(ReservationWaitlist).filter(
+        ReservationWaitlist.id == entry_id,
+        ReservationWaitlist.user_id == current_user.id,
+    ).first()
+    if not entry or entry.status != "available" or not entry.offered_table_id:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="No available table offer")
+    available = _available_tables(db, entry.restaurant_id, entry.date, entry.time)
+    offered = next((table for table in available if table.id == entry.offered_table_id and table.seats >= entry.guests), None)
+    if not offered:
+        entry.status = "waiting"
+        entry.offered_table_id = None
+        entry.notified_at = None
+        db.commit()
+        refresh_waitlist_offers(db, entry.restaurant_id, entry.date, entry.time)
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="The table is no longer available")
+
+    reservation = create_reservation(
+        ReservationCreate(
+            email=entry.email or current_user.email or f"user_{current_user.id}@local.invalid",
+            phone=entry.phone,
+            date=entry.date,
+            time=entry.time,
+            guests=entry.guests,
+            special_requests="Бронирование из листа ожидания",
+            restaurant_id=entry.restaurant_id,
+            table_id=offered.id,
+            table_ids=[offered.id],
+        ),
+        user_id=current_user.id,
+        current_user=current_user,
+        db=db,
+    )
+    entry.status = "booked"
+    db.commit()
+    return {
+        "reservation": ReservationResponse.model_validate(reservation).model_dump(mode="json"),
+        "waitlist": _waitlist_payload(entry),
+    }
 
 @router.get("/availability")
 def get_table_availability(
@@ -201,6 +461,8 @@ def update_reservation(
     db.add(db_reservation)
     db.commit()
     db.refresh(db_reservation)
+    if "is_cancelled" in update_data:
+        refresh_waitlist_offers(db, db_reservation.restaurant_id, db_reservation.date, db_reservation.time)
     
     return db_reservation
 
@@ -223,8 +485,14 @@ def delete_reservation(
             detail="Бронирование не найдено"
         )
     
+    restaurant_id, reservation_date, reservation_time = (
+        db_reservation.restaurant_id,
+        db_reservation.date,
+        db_reservation.time,
+    )
     db.delete(db_reservation)
     db.commit()
+    refresh_waitlist_offers(db, restaurant_id, reservation_date, reservation_time)
     
     return None
 
@@ -246,4 +514,5 @@ def cancel_reservation(
     reservation.is_cancelled = True
     db.commit()
     db.refresh(reservation)
+    refresh_waitlist_offers(db, reservation.restaurant_id, reservation.date, reservation.time)
     return reservation

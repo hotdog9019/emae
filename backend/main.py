@@ -294,6 +294,13 @@ def migrate_legacy_orders_schema():
         if "restaurant_id" not in cols:
             db.execute(text("ALTER TABLE orders ADD COLUMN restaurant_id INTEGER"))
             changed = True
+        if "status" not in cols:
+            db.execute(text("ALTER TABLE orders ADD COLUMN status VARCHAR"))
+            db.execute(text("UPDATE orders SET status = 'pending' WHERE status IS NULL"))
+            changed = True
+        if "estimated_ready_at" not in cols:
+            db.execute(text("ALTER TABLE orders ADD COLUMN estimated_ready_at DATETIME"))
+            changed = True
         if changed:
             db.commit()
     finally:
@@ -408,6 +415,7 @@ def _is_public_api_request(method: str, path: str) -> bool:
             "/api/auth/telegram/official/callback",
             "/api/menu/items",
             "/api/menu/cats",
+            "/api/menu/recommendations",
             "/api/restaurants",
             "/api/reviews",
             "/api/events",

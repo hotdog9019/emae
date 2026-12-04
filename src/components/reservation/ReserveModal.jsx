@@ -15,7 +15,15 @@ export function ReserveModal({ onClose, toast, onReservationCreated }) {
   const [tables, setTables] = useState([]);
   const [occupied, setOccupied] = useState({});
   const [selectedTables, setSelectedTables] = useState(() => new Set());
+  const [waitlistLoading, setWaitlistLoading] = useState(false);
+  const [waitlistJoined, setWaitlistJoined] = useState(false);
   const isPro = Boolean(user?.is_pro);
+  const freeTables = tables.filter((table) => (
+    !table.is_blocked && !occupied[table.id] && !occupied[String(table.id)]
+  ));
+  const canAccommodate = isPro
+    ? freeTables.reduce((sum, table) => sum + Number(table.seats || 0), 0) >= Number(f.guests)
+    : freeTables.some((table) => Number(table.seats || 0) >= Number(f.guests));
 
   const normalizeList = (v) => {
     if (Array.isArray(v)) return v;
@@ -107,6 +115,10 @@ export function ReserveModal({ onClose, toast, onReservationCreated }) {
   }, [f.date, f.time, selectedRest]);
 
   useEffect(() => {
+    setWaitlistJoined(false);
+  }, [selectedRest, f.date, f.time, f.guests]);
+
+  useEffect(() => {
     if (!selectedTables.size) return;
     setSelectedTables((prev) => {
       let changed = false;
@@ -186,6 +198,28 @@ export function ReserveModal({ onClose, toast, onReservationCreated }) {
       setLoading(false);
     }
   };
+
+  const joinWaitlist = async () => {
+    if (!selectedRest || !f.date || !f.time || !f.phone) return;
+    setWaitlistLoading(true);
+    try {
+      await api.reservations.joinWaitlist({
+        restaurant_id: selectedRest,
+        date: f.date,
+        time: f.time,
+        guests: Number(f.guests),
+        phone: f.phone.trim(),
+        email: user.email || null,
+      });
+      setWaitlistJoined(true);
+      toast.ok(t('reserve_waitlist_joined'));
+    } catch (error) {
+      toast.err(error.message || t('reserve_waitlist_error'));
+    } finally {
+      setWaitlistLoading(false);
+    }
+  };
+
   return (
     <div className="modal-ov" onClick={e => e.target === e.currentTarget && onClose()}>
       <div className="modal modal-xl reserve-modal">
@@ -252,6 +286,17 @@ export function ReserveModal({ onClose, toast, onReservationCreated }) {
           <button className="submit" onClick={submit} disabled={loading || !f.phone || !f.date || !f.time || selectedTables.size === 0}>
             {loading ? t('reserving') : (selectedTables.size > 1 ? t('reserve_tables') : t('reserve_table'))}
           </button>
+          {selectedRest && f.date && f.time && tables.length > 0 && !canAccommodate && (
+            <button
+              type="button"
+              className="btn btn-outline-gold"
+              style={{ width: '100%', marginTop: 10 }}
+              disabled={waitlistLoading || waitlistJoined || String(f.phone).replace(/\D/g, '').length < 11}
+              onClick={joinWaitlist}
+            >
+              {waitlistLoading ? t('loading') : waitlistJoined ? t('reserve_waitlist_joined') : t('reserve_waitlist_join')}
+            </button>
+          )}
           <div style={{marginTop:8,color:'var(--muted)',fontSize:13}}>
             {selectedTables.size === 0 && <div>{t('hint_pick_table')}</div>}
             {selectedTables.size > 0 && isPro && <div>{t('hint_selected_tables', { count: selectedTables.size })}</div>}

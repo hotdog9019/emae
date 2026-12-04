@@ -219,18 +219,34 @@ export function CartDrawer({ cart, onClose, onQty, onRemove, toast, reservation,
       toast.err(t('cart_pickup_from_required'));
       return;
     }
-    await new Promise(r => setTimeout(r, 800));
+    let savedOrder;
+    try {
+      savedOrder = await api.orders.create(user?.id || null, {
+        items: cart.map(i => ({ id: i.id, qty: i.qty, price: i.price, name: i.name })),
+        total,
+        fulfillment,
+        fulfillment_time: fulfillmentTime,
+        payment,
+        restaurant_id: String(sourceRestaurantId || '') ? Number(sourceRestaurantId) : null,
+        address: fulfillment === 'delivery' ? address.trim() : '',
+        comment: comment.trim(),
+      });
+    } catch (error) {
+      toast.err(error.message || t('order_save_failed'));
+      return;
+    }
+
     const fLabel = fulfillment === 'pickup' ? t('fulfillment_pickup') : t('fulfillment_delivery');
     const pLabel = payment === 'cash' ? t('payment_cash') : payment === 'online' ? t('payment_online') : t('payment_card');
     const when = fulfillmentTime ? t('when_label', { time: fulfillmentTime }) : '';
     const cmt = comment.trim() ? t('comment_ack') : '';
     toast.ok(t('order_accepted', { fulfillment: fLabel, when, payment: pLabel, comment: cmt }));
-    // Save order to history in localStorage
+
     try {
       const prev = readJsonStorageWithLegacy('order_history', [], Array.isArray);
       const order = {
-        id: Date.now(),
-        date: new Date().toISOString(),
+        id: savedOrder.id,
+        date: savedOrder.created_at || new Date().toISOString(),
         items: cart.map(i => ({ id: i.id, name: i.name, qty: i.qty, price: i.price, img: i.img })),
         total,
         fulfillment,
@@ -239,7 +255,7 @@ export function CartDrawer({ cart, onClose, onQty, onRemove, toast, reservation,
         restaurantId: String(sourceRestaurantId || ''),
         address: address.trim(),
         comment: comment.trim(),
-        status: 'pending',
+        status: savedOrder.status || 'pending',
       };
       writeJsonStorage('order_history', [order, ...(Array.isArray(prev) ? prev : [])].slice(0, 50));
     } catch { /* ignore */ }
@@ -260,21 +276,6 @@ export function CartDrawer({ cart, onClose, onQty, onRemove, toast, reservation,
       }
     } catch { /* ignore */ }
 
-    // Persist real order in backend (for admin stats)
-    try {
-      await api.orders.create(user?.id || null, {
-        items: cart.map(i => ({ id: i.id, qty: i.qty, price: i.price, name: i.name })),
-        total,
-        fulfillment,
-        fulfillment_time: fulfillmentTime,
-        payment,
-        restaurant_id: String(sourceRestaurantId || '') ? Number(sourceRestaurantId) : null,
-        address: fulfillment === 'delivery' ? address.trim() : '',
-        comment: comment.trim(),
-      });
-    } catch {
-      // Non-blocking: order is still accepted in UI and stored locally.
-    }
     clearCart?.();
     setShowReview(true);
   };

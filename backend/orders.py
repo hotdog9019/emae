@@ -1,10 +1,11 @@
-﻿from fastapi import APIRouter, Depends, HTTPException, status, Query
+from fastapi import APIRouter, Depends, HTTPException, Request, status, Query
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 import json
+from datetime import timezone
 
 from database import get_db
-from models import Order, User
+from models import Order
 
 
 router = APIRouter(prefix="/api/orders", tags=["orders"])
@@ -36,6 +37,9 @@ def _payload(o: Order) -> dict:
             items = []
     except Exception:
         items = []
+    estimated_ready_at = o.estimated_ready_at
+    if estimated_ready_at and estimated_ready_at.tzinfo is None:
+        estimated_ready_at = estimated_ready_at.replace(tzinfo=timezone.utc)
     return {
         "id": o.id,
         "user_id": o.user_id,
@@ -47,13 +51,34 @@ def _payload(o: Order) -> dict:
         "address": o.address,
         "payment": o.payment,
         "comment": o.comment,
+        "status": o.status or "pending",
+        "estimated_ready_at": estimated_ready_at,
         "created_at": o.created_at,
     }
 
 
+@router.get("/mine")
+def list_my_orders(request: Request, db: Session = Depends(get_db)):
+    current_user = getattr(request.state, "user", None)
+    if not current_user:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required")
+    rows = (
+        db.query(Order)
+        .filter(Order.user_id == current_user.id)
+        .order_by(Order.created_at.desc(), Order.id.desc())
+        .all()
+    )
+    return [_payload(order) for order in rows]
+
+
 @router.post("")
 @router.post("/")
-def create_order(payload: OrderCreate, user_id: int | None = Query(None), db: Session = Depends(get_db)):
+def create_order(
+    payload: OrderCreate,
+    request: Request,
+    user_id: int | None = Query(None),
+    db: Session = Depends(get_db),
+):
     items = payload.items or []
     if not items:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="items is required")
@@ -73,14 +98,13 @@ def create_order(payload: OrderCreate, user_id: int | None = Query(None), db: Se
     if total < 0:
         total = 0
 
-    if user_id is not None:
-        u = db.query(User).filter(User.id == user_id).first()
-        if not u:
-            user_id = None
+    current_user = getattr(request.state, "user", None)
+    if user_id is not None and not current_user:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required")
 
     items_json = json.dumps([it.model_dump() for it in items], ensure_ascii=False)
     o = Order(
-        user_id=user_id,
+        user_id=current_user.id if current_user else None,
         items_json=items_json,
         total=total,
         fulfillment=fulfillment or None,
